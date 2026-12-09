@@ -318,6 +318,7 @@ app.put("/api/admin/pads/:n", requireAdmin, express.json(), wrap(async (req, res
     name: String(b.name || "").trim().slice(0, 40) || `Spot ${n + 1}`,
     audio: b.audioKey,
     durationSec: dur,
+    everyMin: (old && old.everyMin) || 0,
   };
   await saveDb(db);
   if (old && old.audio !== b.audioKey) await storage.remove(old.audio);
@@ -335,6 +336,48 @@ app.delete("/api/admin/pads/:n", requireAdmin, wrap(async (req, res) => {
   if (old) await storage.remove(old.audio);
   res.json({ ok: true });
 }));
+
+// Pads 4-6 (index 3..5) are scheduled: they fire by themselves every `everyMin` minutes while a live show is running.
+const FIRST_SCHEDULED_PAD = 3;
+app.patch("/api/admin/pads/:n/schedule", requireAdmin, express.json(), wrap(async (req, res) => {
+  const n = padIndex(req);
+  if (n < FIRST_SCHEDULED_PAD) return res.status(400).json({ error: "Se pad 4, 5 ak 6 ki ka pwograme." });
+  const every = Math.round(Number(req.body && req.body.everyMin));
+  if (!Number.isFinite(every) || every < 0 || every > 1440) return res.status(400).json({ error: "Minit yo dwe ant 0 ak 1440 (0 = pa pwograme)." });
+  const db = await loadDb();
+  db.pads = padList(db);
+  if (!db.pads[n]) return res.status(400).json({ error: "Mete yon spot nan pad sa a anvan." });
+  db.pads[n].everyMin = every;
+  await saveDb(db);
+  padLast[n] = Date.now(); // the countdown restarts from now
+  res.json({ n, everyMin: every });
+}));
+const padLast = {};
+let padTickBusy = false;
+setInterval(async () => {
+  if (padTickBusy) return;
+  padTickBusy = true;
+  try {
+    const db = await loadDb();
+    const live = db.live, show = live && live.slot !== null && db.shows[live.slot];
+    if (!show) return;
+    const sample = db.samples.find((x) => x.id === live.sampleId);
+    const total = ((sample && sample.durationSec) || 0) + (show.durationSec || 0);
+    if (show.durationSec && (Date.now() - live.at) / 1000 > total + 2) return; // live show already over
+    const now = Date.now();
+    const pads = padList(db);
+    for (let n = FIRST_SCHEDULED_PAD; n < PADS; n++) {
+      const p = pads[n];
+      if (!p || !(p.everyMin > 0)) continue;
+      if (padLast[n] === undefined) padLast[n] = now;
+      if (now - padLast[n] < p.everyMin * 60000) continue;
+      padLast[n] = now;
+      db.padEvent = { n, seq: ((db.padEvent && db.padEvent.seq) || 0) + 1, at: now };
+      await saveDb(db);
+      break; // one spot per tick, so two spots never overwrite each other
+    }
+  } catch (e) { console.error("pad scheduler:", e.message); } finally { padTickBusy = false; }
+}, 5000);
 
 // Pressing a pad bumps `seq`; listeners poll /api/playlist and play the spot over the show.
 app.post("/api/admin/pads/:n/fire", requireAdmin, wrap(async (req, res) => {
