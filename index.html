@@ -267,6 +267,7 @@
                 if (r.ok) { playlist = await r.json(); clockSkew = (playlist.now || Date.now()) - Date.now(); }
             } catch (e) {}
             checkLive();
+            loadPads();
             checkPad();
             renderSchedule();
         }
@@ -435,11 +436,50 @@
         }
         function liveNow() { tuneIn(); }
         // PAD spots: the admin presses a pad, every playing listener hears the spot over the running show.
-        const spotEl = new Audio();
+        const spotEl = new Audio(); // fallback when Web Audio is unavailable
         const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+        // Spots go through Web Audio: one context unlocked by the Play click mixes over the show on every browser (incl. iOS).
+        let audioCtx = null;
+        const padBuffers = {};       // url -> AudioBuffer (or 'loading')
         function unlockSpot() { // call inside a click
+            try {
+                const AC = window.AudioContext || window.webkitAudioContext;
+                if (AC && !audioCtx) audioCtx = new AC();
+                if (audioCtx) {
+                    audioCtx.resume();
+                    const s = audioCtx.createBufferSource(); s.buffer = audioCtx.createBuffer(1, 1, 22050); s.connect(audioCtx.destination); s.start(0);
+                }
+            } catch (e) { console.warn('Web Audio unavailable', e); }
             spotEl.src = SILENCE;
             spotEl.play().then(() => spotEl.pause()).catch(() => {});
+            loadPads();
+        }
+        function loadPads() {
+            if (!audioCtx || !playlist.pads) return;
+            playlist.pads.forEach(p => {
+                if (!p || padBuffers[p.audioUrl]) return;
+                padBuffers[p.audioUrl] = 'loading';
+                fetch(p.audioUrl).then(r => r.arrayBuffer())
+                    .then(buf => new Promise((res, rej) => audioCtx.decodeAudioData(buf, res, rej)))
+                    .then(ab => { padBuffers[p.audioUrl] = ab; })
+                    .catch(() => { delete padBuffers[p.audioUrl]; });
+            });
+        }
+        function playSpot(pad) {
+            const buf = padBuffers[pad.audioUrl];
+            if (audioCtx && buf && buf !== 'loading') {
+                try {
+                    audioCtx.resume();
+                    const src = audioCtx.createBufferSource(), g = audioCtx.createGain();
+                    src.buffer = buf; g.gain.value = userVol;
+                    src.connect(g); g.connect(audioCtx.destination); src.start(0);
+                    return;
+                } catch (e) { console.warn('Web Audio spot failed', e); }
+            }
+            spotEl.pause();
+            spotEl.src = pad.audioUrl;
+            spotEl.volume = userVol;
+            spotEl.play().catch((e) => console.warn('Spot blocked:', e));
         }
         let seenPadSeq = null;
         function checkPad() {
@@ -451,11 +491,7 @@
             const pad = ev && playlist.pads && playlist.pads[ev.n];
             if (!pad || !isPlaying) return;
             if ((Date.now() + clockSkew - ev.at) / 1000 > 8) return; // stale
-            // Reuse the element unlocked by the Play click: browsers (iOS, Safari, Chrome) block new Audio().play() outside a click.
-            spotEl.pause();
-            spotEl.src = pad.audioUrl;
-            spotEl.volume = userVol;
-            spotEl.play().catch((e) => console.warn('Spot blocked:', e));
+            playSpot(pad);
         }
         function playerNext() { if (isPlaying) advance(); }
         function playerPrev() {
