@@ -75,6 +75,7 @@
                     <button onclick="openAuth('login')" class="px-3 py-1.5 rounded-xl text-sm font-semibold text-white border border-blue-700/50 hover:bg-blue-900/60 transition">Konekte</button>
                     <button onclick="openAuth('signup')" class="px-3 py-1.5 rounded-xl text-sm font-bold bg-gradient-to-r from-yellow-400 to-amber-500 text-blue-950 hover:from-yellow-300 hover:to-amber-400 transition shadow shadow-yellow-500/20">Enskri</button>
                 </div>
+                <a id="admin-link" href="/admin" class="hidden px-3 py-1.5 rounded-xl text-sm font-bold bg-blue-900/60 text-yellow-400 border border-yellow-400/40 hover:bg-blue-800/60 transition">Admin</a>
                 <div id="auth-user" class="hidden items-center gap-2">
                     <span class="text-sm text-yellow-400 font-semibold flex items-center gap-1.5"><i class="fa-solid fa-circle-user"></i><span id="user-name"></span></span>
                     <button onclick="logout()" class="px-3 py-1.5 rounded-xl text-sm text-slate-300 border border-blue-700/50 hover:bg-blue-900/60 transition">Dekonekte</button>
@@ -277,9 +278,16 @@
             document.getElementById('auth-modal').classList.add('hidden');
             document.getElementById('auth-form').reset();
         }
-        function submitAuth(e) {
+        async function submitAuth(e) {
             e.preventDefault();
             const email = document.getElementById('auth-email').value.trim();
+            // Admin credentials go to the admin panel; anything else is a regular visitor.
+            if (authMode === 'login') {
+                try {
+                    const r = await fetch('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password: document.getElementById('auth-pass').value }) });
+                    if (r.ok) { location.href = '/admin'; return; }
+                } catch (err) {}
+            }
             const name = authMode === 'signup' ? document.getElementById('auth-name').value.trim() : email.split('@')[0];
             currentUser = { name, email };
             localStorage.setItem('envox_user', JSON.stringify(currentUser));
@@ -293,6 +301,7 @@
         }
         document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAuth(); });
         renderAuth();
+        fetch('/api/admin/me').then(r => r.json()).then(m => { if (m.admin) { document.getElementById('admin-link').classList.remove('hidden'); document.getElementById('auth-guest').classList.add('hidden'); } }).catch(() => {});
 
         // Live chat rendering
         const NAME_COLORS = ['text-yellow-400','text-blue-400','text-yellow-300','text-blue-300','text-emerald-400','text-pink-400','text-orange-400','text-cyan-400'];
