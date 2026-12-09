@@ -85,12 +85,12 @@
         <section id="tab-samples" class="hidden">
             <form id="sample-form" class="bg-cardBg border border-blue-900/40 rounded-3xl p-5 flex flex-col md:flex-row gap-3 md:items-end mb-6">
                 <div class="flex-1">
-                    <label class="text-xs text-slate-400">Non sample la (opsyonèl)</label>
+                    <label class="text-xs text-slate-400">Non sample la (opsyonèl, si w voye yon sèl)</label>
                     <input id="sample-name" type="text" maxlength="100" class="mt-1 w-full bg-slate-950 border border-blue-900/60 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-yellow-400">
                 </div>
                 <div class="flex-1">
                     <label class="text-xs text-slate-400">Fichye audio (maks 60 MB)</label>
-                    <input id="sample-file" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" required class="mt-1 w-full text-sm text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-yellow-400 file:px-3 file:py-2 file:font-semibold">
+                    <input id="sample-file" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" required class="mt-1 w-full text-sm text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-yellow-400 file:px-3 file:py-2 file:font-semibold">
                 </div>
                 <button class="bg-gradient-to-r from-yellow-400 to-amber-500 text-blue-950 font-bold rounded-xl px-5 py-2.5 text-sm hover:from-yellow-300 hover:to-amber-400 transition"><i class="fa-solid fa-upload mr-1.5"></i>Upload</button>
             </form>
@@ -295,15 +295,23 @@ async function loadSamples() {
 }
 $('sample-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const f = $('sample-file').files[0]; if (!f) return;
+    const files = [...$('sample-file').files]; if (!files.length) return;
     const err = $('sample-error'); err.classList.add('hidden');
     $('sample-progress').classList.remove('hidden');
+    let done = 0;
     try {
-        const dur = await audioDuration(f);
-        const audioKey = await uploadFile('sample', f, (p) => $('sample-bar').style.width = Math.round(p * 100) + '%');
-        await jsonSend('POST', '/api/admin/samples', { name: $('sample-name').value, audioKey, audioName: f.name, durationSec: dur });
-        $('sample-form').reset(); toast('Sample voye.'); loadSamples();
-    } catch (e2) { err.textContent = e2.message; err.classList.remove('hidden'); }
+        for (const f of files) {
+            const dur = await audioDuration(f);
+            const audioKey = await uploadFile('sample', f, (p) => $('sample-bar').style.width = Math.round(p * 100) + '%');
+            // the custom name only applies when a single file is sent
+            await jsonSend('POST', '/api/admin/samples', { name: files.length === 1 ? $('sample-name').value : '', audioKey, audioName: f.name, durationSec: dur });
+            done++;
+        }
+        $('sample-form').reset(); toast(done + (done > 1 ? ' sample voye.' : ' sample voye.'));
+    } catch (e2) {
+        err.textContent = (done ? done + ' sample voye, men ' : '') + e2.message; err.classList.remove('hidden');
+    }
+    loadSamples();
     $('sample-progress').classList.add('hidden'); $('sample-bar').style.width = '0';
 });
 
