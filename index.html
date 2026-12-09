@@ -165,7 +165,8 @@
         </div>
 
         <!-- Right Column: Interactive Live Chat -->
-        <div class="bg-cardBg border border-blue-900/40 rounded-3xl p-5 flex flex-col h-[480px] lg:h-auto backdrop-blur shadow-xl">
+        <div class="relative bg-cardBg border border-blue-900/40 rounded-3xl h-[480px] lg:h-auto lg:min-h-[480px] backdrop-blur shadow-xl">
+          <div class="flex flex-col h-full lg:absolute lg:inset-0 p-5 min-h-0">
             <div class="flex items-center justify-between pb-3 border-b border-blue-900/40 mb-3">
                 <h3 class="font-bold text-sm text-white flex items-center gap-2">
                     <i class="fa-solid fa-comments text-yellow-400"></i> Chat an Dirèk
@@ -176,7 +177,7 @@
             </div>
 
             <!-- Messages List -->
-            <div id="chat-messages" class="flex-1 overflow-y-auto space-y-3 pr-1 text-sm custom-scrollbar"></div>
+            <div id="chat-messages" class="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1 text-sm custom-scrollbar"></div>
 
             <!-- Chat Input Box -->
             <div class="pt-3 border-t border-blue-900/40 mt-3 flex gap-2">
@@ -185,6 +186,7 @@
                     <i class="fa-solid fa-paper-plane"></i>
                 </button>
             </div>
+        </div>
         </div>
 
     </main>
