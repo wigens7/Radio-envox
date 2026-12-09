@@ -159,7 +159,9 @@ app.get("/api/playlist", wrap(async (req, res) => {
   for (let i = 0; i < SLOTS; i++) if (db.shows[i]) shows.push({ slot: i, ...withUrls(db.shows[i]) });
   const samples = db.samples.map((s) => ({ id: s.id, name: s.name, durationSec: s.durationSec || 0, audioUrl: storage.url(s.audio) }));
   const hour = Number(new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hour12: false, timeZone: RADIO_TZ }).format(new Date())) % 24;
-  res.json({ shows, samples, currentSlot: hour, live: db.live || null, now: Date.now() });
+  res.json({ shows, samples, currentSlot: hour, live: db.live || null, now: Date.now(),
+    pads: padList(db).map((p) => p && { name: p.name, durationSec: p.durationSec, audioUrl: storage.url(p.audio) }),
+    padEvent: db.padEvent || null });
 }));
 
 app.get("/api/admin/me", (req, res) =>
@@ -290,6 +292,58 @@ app.delete("/api/admin/shows/:slot", requireAdmin, wrap(async (req, res) => {
     await storage.remove(old.cover);
   }
   res.json({ ok: true });
+}));
+
+// ---------- PAD: 6 spot buttons (audio < 8 s) played over the running show ----------
+const PADS = 6, MAX_PAD_SEC = 8;
+function padList(db) { return Array.from({ length: PADS }, (_, i) => (db.pads && db.pads[i]) || null); }
+function padIndex(req) { const n = Number(req.params.n); return Number.isInteger(n) && n >= 0 && n < PADS ? n : -1; }
+
+app.get("/api/admin/pads", requireAdmin, wrap(async (req, res) => {
+  res.json({ pads: padList(await loadDb()).map((p) => p && { ...p, audioUrl: storage.url(p.audio) }) });
+}));
+
+app.put("/api/admin/pads/:n", requireAdmin, express.json(), wrap(async (req, res) => {
+  const n = padIndex(req);
+  if (n < 0) return res.status(400).json({ error: "Bouton sa a pa egziste." });
+  const b = req.body || {};
+  const e = await checkKey(b.audioKey, "sample");
+  if (e) return res.status(400).json({ error: e });
+  const dur = Number(b.durationSec);
+  if (!(dur > 0 && dur < MAX_PAD_SEC)) return res.status(400).json({ error: "Spot la dwe dire mwens ke 8 segond." });
+  const db = await loadDb();
+  db.pads = padList(db);
+  const old = db.pads[n];
+  db.pads[n] = {
+    name: String(b.name || "").trim().slice(0, 40) || `Spot ${n + 1}`,
+    audio: b.audioKey,
+    durationSec: dur,
+  };
+  await saveDb(db);
+  if (old && old.audio !== b.audioKey) await storage.remove(old.audio);
+  res.json({ ...db.pads[n], audioUrl: storage.url(b.audioKey) });
+}));
+
+app.delete("/api/admin/pads/:n", requireAdmin, wrap(async (req, res) => {
+  const n = padIndex(req);
+  if (n < 0) return res.status(400).json({ error: "Bouton sa a pa egziste." });
+  const db = await loadDb();
+  db.pads = padList(db);
+  const old = db.pads[n];
+  db.pads[n] = null;
+  await saveDb(db);
+  if (old) await storage.remove(old.audio);
+  res.json({ ok: true });
+}));
+
+// Pressing a pad bumps `seq`; listeners poll /api/playlist and play the spot over the show.
+app.post("/api/admin/pads/:n/fire", requireAdmin, wrap(async (req, res) => {
+  const n = padIndex(req);
+  const db = await loadDb();
+  if (n < 0 || !padList(db)[n]) return res.status(400).json({ error: "Bouton sa a vid." });
+  db.padEvent = { n, seq: ((db.padEvent && db.padEvent.seq) || 0) + 1, at: Date.now() };
+  await saveDb(db);
+  res.json(db.padEvent);
 }));
 
 app.get("/api/admin/samples", requireAdmin, wrap(async (req, res) => {
