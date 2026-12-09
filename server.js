@@ -260,6 +260,14 @@ app.put("/api/admin/shows/:slot", requireAdmin, express.json(), wrap(async (req,
   res.json({ slot, ...withUrls(show) });
 }));
 
+// Next show after `slot` (hourly order, wrapping), and a random sample that differs from the previous one.
+function planNext(db, slot, prevSampleId) {
+  let next = slot;
+  for (let step = 1; step <= 24; step++) { const c = (slot + step) % 24; if (db.shows[c]) { next = c; break; } }
+  const pool = db.samples.length > 1 ? db.samples.filter((x) => x.id !== prevSampleId) : db.samples;
+  const sample = pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
+  return { slot: next, sampleId: sample ? sample.id : null };
+}
 // Admin picks the live show. Every call bumps `seq`, so listeners hear a sample and then the show again.
 app.post("/api/admin/live", requireAdmin, express.json(), wrap(async (req, res) => {
   const slot = Number(req.body && req.body.slot);
@@ -268,7 +276,7 @@ app.post("/api/admin/live", requireAdmin, express.json(), wrap(async (req, res) 
   // The sample is picked here so every listener hears the same one at the same moment.
   const pool = db.samples.length > 1 ? db.samples.filter((x) => x.id !== (db.live && db.live.sampleId)) : db.samples;
   const sample = pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
-  db.live = { slot, seq: ((db.live && db.live.seq) || 0) + 1, at: Date.now(), sampleId: sample ? sample.id : null };
+  db.live = { slot, seq: ((db.live && db.live.seq) || 0) + 1, at: Date.now(), sampleId: sample ? sample.id : null, next: planNext(db, slot, sample ? sample.id : null) };
   await saveDb(db);
   res.json(db.live);
 }));
@@ -352,6 +360,26 @@ app.patch("/api/admin/pads/:n/schedule", requireAdmin, express.json(), wrap(asyn
   padLast[n] = Date.now(); // the countdown restarts from now
   res.json({ n, everyMin: every });
 }));
+// When the live show ends, the stream moves on by itself: next show, preceded by a random sample.
+setInterval(async () => {
+  try {
+    const db = await loadDb();
+    let live = db.live, changed = false;
+    for (let guard = 0; guard < 30 && live && live.slot !== null; guard++) {
+      const show = db.shows[live.slot];
+      if (!show || !show.durationSec) break;
+      const sample = db.samples.find((x) => x.id === live.sampleId);
+      const endAt = live.at + (((sample && sample.durationSec) || 0) + show.durationSec) * 1000;
+      if (Date.now() < endAt) break;
+      let nx = live.next;
+      if (!nx || !db.shows[nx.slot]) nx = planNext(db, live.slot, live.sampleId);
+      if (nx.sampleId && !db.samples.find((x) => x.id === nx.sampleId)) nx = { slot: nx.slot, sampleId: null };
+      live = { slot: nx.slot, seq: live.seq + 1, at: endAt, sampleId: nx.sampleId, next: planNext(db, nx.slot, nx.sampleId) };
+      changed = true;
+    }
+    if (changed) { db.live = live; await saveDb(db); }
+  } catch (e) { console.error("live advance:", e.message); }
+}, 1000);
 const padLast = {};
 let padTickBusy = false;
 setInterval(async () => {
