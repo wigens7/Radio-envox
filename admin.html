@@ -23,6 +23,7 @@
                 <p class="text-xs text-yellow-400 font-semibold">Admin</p>
             </div>
         </div>
+        <input id="login-email" type="email" placeholder="Imèl admin" autocomplete="username" class="hidden bg-slate-950 border border-blue-900/60 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-yellow-400 placeholder-slate-500">
         <input id="login-pass" type="password" required placeholder="Modpas admin" autocomplete="current-password" class="bg-slate-950 border border-blue-900/60 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-yellow-400 placeholder-slate-500">
         <p id="login-error" class="text-sm text-red-400 hidden"></p>
         <button class="bg-gradient-to-r from-yellow-400 to-amber-500 text-blue-950 font-bold rounded-xl py-2.5 text-sm hover:from-yellow-300 hover:to-amber-400 transition">Konekte</button>
@@ -95,11 +96,12 @@ async function init() {
     const me = await (await fetch('/api/admin/me')).json();
     if (me.admin) return showAdmin();
     $('login-view').classList.remove('hidden');
+    if (me.emailRequired) { $('login-email').classList.remove('hidden'); $('login-email').required = true; }
     if (!me.configured) { const e = $('login-error'); e.textContent = 'Admin pa konfigire: ADMIN_PASSWORD manke sou sèvè a.'; e.classList.remove('hidden'); }
 }
 $('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const r = await fetch('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('login-pass').value }) });
+    const r = await fetch('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: $('login-email').value, password: $('login-pass').value }) });
     if (r.ok) { $('login-pass').value = ''; $('login-view').classList.add('hidden'); return showAdmin(); }
     const e2 = $('login-error'); e2.textContent = (await r.json()).error; e2.classList.remove('hidden');
 });
@@ -117,10 +119,11 @@ function setTab(t) {
 document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
 
 // ---- upload helper (XHR for progress) ----
-function send(method, url, form, onProgress) {
+function send(method, url, body, onProgress, headers) {
     return new Promise((resolve, reject) => {
         const x = new XMLHttpRequest();
         x.open(method, url);
+        Object.entries(headers || {}).forEach(([k, v]) => x.setRequestHeader(k, v));
         x.upload.onprogress = (e) => e.lengthComputable && onProgress && onProgress(e.loaded / e.total);
         x.onload = () => {
             let j = {}; try { j = JSON.parse(x.responseText); } catch {}
@@ -128,8 +131,21 @@ function send(method, url, form, onProgress) {
             x.status >= 200 && x.status < 300 ? resolve(j) : reject(new Error(j.error || 'Erè ' + x.status));
         };
         x.onerror = () => reject(new Error('Pa gen koneksyon.'));
-        x.send(form);
+        x.send(body);
     });
+}
+const jsonSend = (method, url, obj) => send(method, url, JSON.stringify(obj), null, { 'Content-Type': 'application/json' });
+// Upload one file: ask the server for a key + URL, then PUT the file straight to storage.
+async function uploadFile(kind, file, onProgress) {
+    if (kind !== 'cover' && !/\.mp3$/i.test(file.name)) throw new Error('Fichye a dwe yon MP3.');
+    const type = kind === 'cover' ? file.type : 'audio/mpeg';
+    const { key, uploadUrl } = await jsonSend('POST', '/api/admin/upload-url', { kind, contentType: type, size: file.size });
+    try {
+        await send('PUT', uploadUrl, file, onProgress, { 'Content-Type': type });
+    } catch (e) {
+        throw new Error('Voye fichye a echwe. Verifye règ CORS bucket la. (' + e.message + ')');
+    }
+    return key;
 }
 function audioDuration(file) {
     return new Promise((resolve) => {
@@ -150,7 +166,7 @@ async function loadShows() {
 }
 function card(s) {
     const i = s.slot;
-    const cover = s.cover ? `<img src="/media/${esc(s.cover)}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-slate-600"><i class="fa-regular fa-image text-3xl"></i></div>`;
+    const cover = s.cover ? `<img src="${esc(s.coverUrl)}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-slate-600"><i class="fa-regular fa-image text-3xl"></i></div>`;
     const warn = !s.empty && Math.abs(s.durationSec - 3600) > 120 ? `<span class="text-amber-400">(pa 60 min)</span>` : '';
     return `
     <div class="bg-cardBg border border-blue-900/40 rounded-3xl p-4 flex flex-col gap-3" id="card-${i}">
@@ -169,7 +185,7 @@ function card(s) {
             <input id="audio-${i}" type="file" accept=".mp3,audio/mpeg" class="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-yellow-400 file:px-3 file:py-1.5 file:font-semibold">
         </label>
         <p id="dur-${i}" class="text-xs text-slate-400">${s.empty ? '' : 'Dire: ' + fmtDur(s.durationSec) + ' ' + warn}</p>
-        ${s.audio ? `<audio controls preload="none" src="/media/${esc(s.audio)}" class="w-full h-9"></audio>` : ''}
+        ${s.audio ? `<audio controls preload="none" src="${esc(s.audioUrl)}" class="w-full h-9"></audio>` : ''}
         <label class="text-xs text-slate-400">Cover (JPG, PNG, WEBP)
             <input id="cover-${i}" type="file" accept="image/jpeg,image/png,image/webp" class="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-yellow-400 file:px-3 file:py-1.5 file:font-semibold">
         </label>
@@ -196,16 +212,15 @@ function bindCard(i) {
     });
     $('save-' + i).addEventListener('click', async () => {
         const err = $('err-' + i); err.classList.add('hidden');
-        const form = new FormData();
-        form.append('title', $('title-' + i).value);
-        form.append('host', $('host-' + i).value);
         const a = $('audio-' + i).files[0], c = $('cover-' + i).files[0];
-        if (a) { form.append('durationSec', durationSec); form.append('audio', a); }
-        if (c) form.append('cover', c);
         const btn = $('save-' + i); btn.disabled = true; btn.textContent = 'Ap voye...';
         $('prog-' + i).classList.remove('hidden');
+        const bar = (p) => $('bar-' + i).style.width = Math.round(p * 100) + '%';
         try {
-            await send('PUT', '/api/admin/shows/' + i, form, (p) => $('bar-' + i).style.width = Math.round(p * 100) + '%');
+            const body = { title: $('title-' + i).value, host: $('host-' + i).value };
+            if (a) { body.audioKey = await uploadFile('audio', a, (p) => bar(p * (c ? 0.9 : 1))); body.audioName = a.name; body.durationSec = durationSec; }
+            if (c) body.coverKey = await uploadFile('cover', c, (p) => bar(0.9 + p * 0.1));
+            await jsonSend('PUT', '/api/admin/shows/' + i, body);
             toast('Emisyon ' + hourLabel(i) + ' sove.');
             await loadShows();
         } catch (e) {
@@ -230,7 +245,7 @@ async function loadSamples() {
                 <p class="font-bold text-sm truncate">${esc(s.name)}</p>
                 <p class="text-xs text-slate-400">${fmtSize(s.size)}${s.durationSec ? ' &middot; ' + fmtDur(s.durationSec) : ''}</p>
             </div>
-            <audio controls preload="none" src="/media/${esc(s.audio)}" class="flex-1 h-9"></audio>
+            <audio controls preload="none" src="${esc(s.audioUrl)}" class="flex-1 h-9"></audio>
             <button data-del="${esc(s.id)}" class="px-3 py-2 rounded-xl border border-red-500/40 text-red-400 hover:bg-red-500/10 transition" title="Efase"><i class="fa-solid fa-trash"></i></button>
         </div>`).join('') : '<p class="text-sm text-slate-500">Pa gen sample ankò.</p>';
     document.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', async () => {
@@ -243,13 +258,11 @@ $('sample-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = $('sample-file').files[0]; if (!f) return;
     const err = $('sample-error'); err.classList.add('hidden');
-    const form = new FormData();
-    form.append('name', $('sample-name').value);
-    form.append('durationSec', await audioDuration(f));
-    form.append('audio', f);
     $('sample-progress').classList.remove('hidden');
     try {
-        await send('POST', '/api/admin/samples', form, (p) => $('sample-bar').style.width = Math.round(p * 100) + '%');
+        const dur = await audioDuration(f);
+        const audioKey = await uploadFile('sample', f, (p) => $('sample-bar').style.width = Math.round(p * 100) + '%');
+        await jsonSend('POST', '/api/admin/samples', { name: $('sample-name').value, audioKey, audioName: f.name, durationSec: dur });
         $('sample-form').reset(); toast('Sample voye.'); loadSamples();
     } catch (e2) { err.textContent = e2.message; err.classList.remove('hidden'); }
     $('sample-progress').classList.add('hidden'); $('sample-bar').style.width = '0';
