@@ -367,6 +367,13 @@ function monTune() {
     if (show.durationSec && into > show.durationSec + 2) { monShow('Koute live la', 'Emisyon live la fini'); mon.el.pause(); return; }
     mon.pendingSlot = null; monShow('LIVE', show.title); start(show.audioUrl, into);
 }
+setInterval(() => { // fade out the last seconds of each track, like the public player
+    const d = mon.el.duration;
+    if (!mon.on || !isFinite(d) || d <= 0) return;
+    const rem = d - mon.el.currentTime, F = Math.min(3, d / 3);
+    mon.el.volume = mon.vol * (rem < F ? Math.max(0, rem / F) : 1);
+}, 100);
+mon.el.addEventListener('loadstart', () => { mon.el.volume = mon.vol; });
 mon.el.addEventListener('ended', () => {
     const show = mon.pendingSlot !== null && mon.pl.shows.find(s => s.slot === mon.pendingSlot);
     if (show && mon.on) { mon.pendingSlot = null; monShow('LIVE', show.title); mon.el.src = show.audioUrl; mon.el.play().catch(() => {}); }
