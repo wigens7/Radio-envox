@@ -149,25 +149,8 @@
                 <h3 class="text-base font-bold text-white mb-4 flex items-center gap-2">
                     <i class="fa-regular fa-calendar-days text-yellow-400"></i> Pwochen Emisyon yo
                 </h3>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div class="bg-slate-900/90 border border-blue-900/50 rounded-2xl p-3.5 flex items-center gap-3">
-                        <div class="w-12 h-12 rounded-xl bg-yellow-400/10 border border-yellow-400/30 flex items-center justify-center text-yellow-400 font-bold text-xs">
-                            04 PM
-                        </div>
-                        <div class="overflow-hidden">
-                            <h4 class="text-sm font-bold text-white truncate">Konpa Direct Mix</h4>
-                            <p class="text-xs text-slate-400">DJ Kreyòl</p>
-                        </div>
-                    </div>
-                    <div class="bg-slate-900/90 border border-blue-900/50 rounded-2xl p-3.5 flex items-center gap-3">
-                        <div class="w-12 h-12 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 font-bold text-xs">
-                            07 PM
-                        </div>
-                        <div class="overflow-hidden">
-                            <h4 class="text-sm font-bold text-white truncate">Vwa Pam Podkas</h4>
-                            <p class="text-xs text-slate-400">Anperè & Envité</p>
-                        </div>
-                    </div>
+                <div id="schedule-list" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <p class="text-sm text-slate-500">Pa gen emisyon ankò.</p>
                 </div>
             </div>
 
@@ -251,6 +234,7 @@
         let currentSlot = null;      // slot of the show playing (or last played, during a sample)
         let lastSampleId = null;
         let errorStreak = 0;
+        let pendingSlot = null;      // show chosen with a LIVE button, waits for the sample to end
 
         const DEFAULT_COVER = document.getElementById('cover-img').src;
 
@@ -268,6 +252,29 @@
                 const r = await fetch('/api/playlist');
                 if (r.ok) playlist = await r.json();
             } catch (e) {}
+            renderSchedule();
+        }
+        const escHtml = (t) => String(t ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+        function hourLabel(h) { return String(h).padStart(2, '0') + ':00'; }
+        function renderSchedule() {
+            const box = document.getElementById('schedule-list');
+            if (!playlist.shows.length) { box.innerHTML = '<p class="text-sm text-slate-500">Pa gen emisyon ankò.</p>'; return; }
+            box.innerHTML = playlist.shows.map(sh => {
+                const active = isPlaying && phase === 'show' && currentSlot === sh.slot;
+                const thumb = sh.coverUrl
+                    ? `<img src="${escHtml(sh.coverUrl)}" alt="" class="w-12 h-12 rounded-xl object-cover border border-yellow-400/30 shrink-0">`
+                    : `<div class="w-12 h-12 rounded-xl bg-yellow-400/10 border border-yellow-400/30 flex items-center justify-center text-yellow-400 font-bold text-xs shrink-0">${hourLabel(sh.slot)}</div>`;
+                return `<div class="bg-slate-900/90 border ${active ? 'border-red-500/60' : 'border-blue-900/50'} rounded-2xl p-3.5 flex items-center gap-3">
+                    ${thumb}
+                    <div class="overflow-hidden flex-1 min-w-0">
+                        <h4 class="text-sm font-bold text-white truncate">${escHtml(sh.title)}</h4>
+                        <p class="text-xs text-slate-400 truncate">${hourLabel(sh.slot)}${sh.host ? ' &middot; ' + escHtml(sh.host) : ''}</p>
+                    </div>
+                    <button onclick="goLive(${sh.slot})" class="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold tracking-wide transition shadow shadow-red-600/30">
+                        <span class="w-2 h-2 rounded-full bg-white ${active ? 'animate-ping' : ''}"></span> LIVE
+                    </button>
+                </div>`;
+            }).join('');
         }
         function showBySlot(slot) { return playlist.shows.find(s => s.slot === slot); }
         // First show at or after `slot` (wrapping); `skipSelf` starts the search after it.
@@ -283,8 +290,10 @@
         function playShow(show) {
             if (!show) return;
             phase = 'show';
+            pendingSlot = null;
             currentSlot = show.slot;
             showNowPlaying('Kounye a la a', show.title, show.host || 'Radio Envox', show.coverUrl);
+            renderSchedule();
             audioEl.src = show.audioUrl;
             audioEl.play().catch(onPlayError);
         }
@@ -306,6 +315,8 @@
                 if (playSample()) return;
                 return playShow(showFrom(currentSlot, true) || showBySlot(currentSlot));
             }
+            // LIVE button: the chosen show starts right after its sample
+            if (pendingSlot !== null && showBySlot(pendingSlot)) return playShow(showBySlot(pendingSlot));
             // after a sample: next available show, else replay the previous one
             playShow(showFrom(currentSlot, true) || showBySlot(currentSlot));
         }
@@ -316,6 +327,7 @@
         }
         function stopPlayer() {
             isPlaying = false;
+            renderSchedule();
             audioEl.pause();
             setPlayIcon(false);
         }
@@ -337,6 +349,23 @@
             }
             playShow(first);
         }
+        // LIVE button on a show: sample first, then that show streams in the main player.
+        async function goLive(slot) {
+            await refreshPlaylist();
+            const show = showBySlot(slot);
+            if (!show) return;
+            isPlaying = true;
+            setPlayIcon(true);
+            errorStreak = 0;
+            currentSlot = slot;
+            if (playlist.samples.length) {
+                pendingSlot = slot;
+                playSample();
+            } else {
+                playShow(show);
+            }
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
         function playerNext() { if (isPlaying) advance(); }
         function playerPrev() {
             if (!isPlaying) return;
@@ -347,6 +376,7 @@
             for (let step = 1; step <= 24 && !prev; step++) prev = showBySlot((currentSlot - step + 48) % 24);
             playShow(prev || showBySlot(currentSlot));
         }
+        refreshPlaylist();
         document.getElementById('volume').addEventListener('input', (e) => { audioEl.volume = e.target.value / 100; });
 
         // Auth (front-end only: no server account yet; password is never stored)
