@@ -157,9 +157,9 @@ app.get("/api/playlist", wrap(async (req, res) => {
   const db = await loadDb();
   const shows = [];
   for (let i = 0; i < SLOTS; i++) if (db.shows[i]) shows.push({ slot: i, ...withUrls(db.shows[i]) });
-  const samples = db.samples.map((s) => ({ id: s.id, name: s.name, audioUrl: storage.url(s.audio) }));
+  const samples = db.samples.map((s) => ({ id: s.id, name: s.name, durationSec: s.durationSec || 0, audioUrl: storage.url(s.audio) }));
   const hour = Number(new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hour12: false, timeZone: RADIO_TZ }).format(new Date())) % 24;
-  res.json({ shows, samples, currentSlot: hour, live: db.live || null });
+  res.json({ shows, samples, currentSlot: hour, live: db.live || null, now: Date.now() });
 }));
 
 app.get("/api/admin/me", (req, res) =>
@@ -263,14 +263,17 @@ app.post("/api/admin/live", requireAdmin, express.json(), wrap(async (req, res) 
   const slot = Number(req.body && req.body.slot);
   const db = await loadDb();
   if (!Number.isInteger(slot) || !db.shows[slot]) return res.status(400).json({ error: "Emisyon sa a pa egziste." });
-  db.live = { slot, seq: ((db.live && db.live.seq) || 0) + 1, at: new Date().toISOString() };
+  // The sample is picked here so every listener hears the same one at the same moment.
+  const pool = db.samples.length > 1 ? db.samples.filter((x) => x.id !== (db.live && db.live.sampleId)) : db.samples;
+  const sample = pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
+  db.live = { slot, seq: ((db.live && db.live.seq) || 0) + 1, at: Date.now(), sampleId: sample ? sample.id : null };
   await saveDb(db);
   res.json(db.live);
 }));
 
 app.delete("/api/admin/live", requireAdmin, wrap(async (req, res) => {
   const db = await loadDb();
-  db.live = db.live ? { slot: null, seq: db.live.seq, at: new Date().toISOString() } : null;
+  db.live = db.live ? { slot: null, seq: db.live.seq, at: Date.now() } : null;
   await saveDb(db);
   res.json({ ok: true });
 }));
@@ -281,7 +284,7 @@ app.delete("/api/admin/shows/:slot", requireAdmin, wrap(async (req, res) => {
   const old = db.shows[slot];
   if (old) {
     delete db.shows[slot];
-    if (db.live && db.live.slot === slot) db.live = { slot: null, seq: db.live.seq, at: new Date().toISOString() };
+    if (db.live && db.live.slot === slot) db.live = { slot: null, seq: db.live.seq, at: Date.now() };
     await saveDb(db);
     await storage.remove(old.audio);
     await storage.remove(old.cover);

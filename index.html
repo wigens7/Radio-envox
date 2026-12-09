@@ -234,6 +234,7 @@
         let currentSlot = null;      // slot of the show playing (or last played, during a sample)
         let lastSampleId = null;
         let errorStreak = 0;
+        let clockSkew = 0;           // server time minus local time (ms)
         let pendingSlot = null;      // show chosen with a LIVE button, waits for the sample to end
 
         const DEFAULT_COVER = document.getElementById('cover-img').src;
@@ -258,7 +259,7 @@
         async function refreshPlaylist() {
             try {
                 const r = await fetch('/api/playlist');
-                if (r.ok) playlist = await r.json();
+                if (r.ok) { playlist = await r.json(); clockSkew = (playlist.now || Date.now()) - Date.now(); }
             } catch (e) {}
             checkLive();
             renderSchedule();
@@ -350,15 +351,12 @@
             if (isPlaying) { setVolume(audioEl.volume === 0 ? 100 : 0); return; }
             isPlaying = true;
             setVolume(100);
-            if (audioEl.src && audioEl.currentSrc) { audioEl.play().catch(onPlayError); return; }
             await refreshPlaylist();
-            const first = (playlist.live && playlist.live.slot !== null && showBySlot(playlist.live.slot)) || showFrom(playlist.currentSlot, false);
-            if (!first) {
+            // Live stream: the listener joins where the admin's broadcast is right now; only the admin starts it.
+            if (!tuneIn()) {
                 isPlaying = false; setPlayIcon(false);
-                showNowPlaying('Kounye a la a', 'Pa gen emisyon ankò', 'Tounen talè a', null);
-                return;
+                showNowPlaying('Kounye a la a', 'Pa gen emisyon live kounye a', 'Admin nan poko kòmanse emisyon an', null);
             }
-            playShow(first);
         }
         // The admin decides what is live. Each admin click bumps live.seq: playing listeners hear a sample, then that show.
         let seenLiveSeq = null; // null until the first playlist fetch
@@ -368,20 +366,43 @@
             if (seenLiveSeq === null) { seenLiveSeq = seq; return; }
             if (seq === seenLiveSeq) return;
             seenLiveSeq = seq;
-            if (live && live.slot !== null && isPlaying) liveNow(live.slot);
+            if (live && live.slot !== null && isPlaying) liveNow();
         }
-        function liveNow(slot) {
-            const show = showBySlot(slot);
-            if (!show) return;
+        // Seek once the new source knows its length.
+        function playAt(offsetSec) {
+            const go = () => { try { audioEl.currentTime = offsetSec; } catch (e) {} };
+            if (offsetSec > 0) audioEl.addEventListener('loadedmetadata', go, { once: true });
+            audioEl.play().catch(onPlayError);
+        }
+        // Put the listener on the live timeline: sample first, then the show, measured from the admin's click.
+        function tuneIn() {
+            const live = playlist.live;
+            const show = live && live.slot !== null ? showBySlot(live.slot) : null;
+            if (!show) return false;
             errorStreak = 0;
-            currentSlot = slot;
-            if (playlist.samples.length) {
-                pendingSlot = slot;
-                playSample();
-            } else {
-                playShow(show);
+            const elapsed = Math.max(0, (Date.now() + clockSkew - live.at) / 1000);
+            const sample = playlist.samples.find(x => x.id === live.sampleId);
+            const sd = sample ? (sample.durationSec || 0) : 0;
+            currentSlot = show.slot;
+            if (sample && elapsed < sd) {
+                pendingSlot = show.slot;
+                phase = 'sample';
+                showNowPlaying('Sample', sample.name, 'Radio Envox', null);
+                audioEl.src = sample.audioUrl;
+                playAt(elapsed);
+                renderSchedule();
+                return true;
             }
+            const into = elapsed - sd;
+            if (show.durationSec && into > show.durationSec + 2) return false; // that live show already ended
+            playShow(show);
+            if (into > 1) {
+                const go = () => { try { audioEl.currentTime = into; } catch (e) {} };
+                audioEl.addEventListener('loadedmetadata', go, { once: true });
+            }
+            return true;
         }
+        function liveNow() { tuneIn(); }
         function playerNext() { if (isPlaying) advance(); }
         function playerPrev() {
             if (!isPlaying) return;
