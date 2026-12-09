@@ -44,6 +44,7 @@
             </div>
             <div class="flex items-center gap-2">
                 <a href="/" class="px-3 py-1.5 rounded-xl text-sm text-slate-300 border border-blue-700/50 hover:bg-blue-900/60 transition">Sit la</a>
+                <button id="stop-live-btn" class="hidden px-3 py-1.5 rounded-xl text-sm font-bold text-red-300 border border-red-500/50 hover:bg-red-500/10 transition">Sispann live</button>
                 <button id="logout-btn" class="px-3 py-1.5 rounded-xl text-sm text-slate-300 border border-blue-700/50 hover:bg-blue-900/60 transition">Dekonekte</button>
             </div>
         </div>
@@ -57,7 +58,7 @@
 
         <!-- Shows tab -->
         <section id="tab-shows">
-            <p class="text-sm text-slate-400 mb-4">24 emisyon, youn pa èdtan. Chak emisyon bezwen yon fichye audio (maks 60 MB, nenpòt dire) ak yon cover. Ant chak audio, yon sample jwe.</p>
+            <p class="text-sm text-slate-400 mb-4">Klike LIVE sou yon emisyon pou voye l bay tout koutè: yon sample jwe an premye, apre sa emisyon an kòmanse. 24 emisyon, youn pa èdtan. Chak emisyon bezwen yon fichye audio (maks 60 MB, nenpòt dire) ak yon cover. Ant chak audio, yon sample jwe.</p>
             <div id="shows-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
         </section>
 
@@ -105,6 +106,7 @@ $('login-form').addEventListener('submit', async (e) => {
     if (r.ok) { $('login-pass').value = ''; $('login-view').classList.add('hidden'); return showAdmin(); }
     const e2 = $('login-error'); e2.textContent = (await r.json()).error; e2.classList.remove('hidden');
 });
+$('stop-live-btn').addEventListener('click', async () => { await fetch('/api/admin/live', { method: 'DELETE' }); toast('Live sispann.'); loadShows(); });
 $('logout-btn').addEventListener('click', async () => { await fetch('/api/admin/logout', { method: 'POST' }); location.reload(); });
 function showAdmin() { $('admin-view').classList.remove('hidden'); setTab('shows'); loadShows(); loadSamples(); }
 
@@ -164,7 +166,11 @@ function audioDuration(file) {
 
 // ---- shows ----
 let shows = [];
+let liveSlot = null;
 async function loadShows() {
+    const pl = await (await fetch('/api/playlist')).json();
+    liveSlot = pl.live && pl.live.slot !== null ? pl.live.slot : null;
+    $('stop-live-btn').classList.toggle('hidden', liveSlot === null);
     shows = (await (await fetch('/api/shows')).json()).shows;
     $('shows-count').textContent = shows.filter(s => !s.empty).length + '/24';
     $('shows-grid').innerHTML = shows.map(card).join('');
@@ -177,7 +183,7 @@ function card(s) {
     <div class="bg-cardBg border border-blue-900/40 rounded-3xl p-4 flex flex-col gap-3" id="card-${i}">
         <div class="flex items-center justify-between">
             <span class="text-xs font-bold text-yellow-400 bg-yellow-400/10 border border-yellow-400/30 rounded-full px-2.5 py-0.5">${hourLabel(i)}</span>
-            <span class="text-xs ${s.empty ? 'text-slate-500' : 'text-emerald-400'}">${s.empty ? 'Vid' : '<i class="fa-solid fa-circle-check"></i> Pare'}</span>
+            <span class="text-xs ${s.empty ? 'text-slate-500' : (liveSlot === i ? 'text-red-400 font-bold' : 'text-emerald-400')}">${s.empty ? 'Vid' : (liveSlot === i ? '<i class="fa-solid fa-circle animate-pulse"></i> AN DIRÈK' : '<i class="fa-solid fa-circle-check"></i> Pare')}</span>
         </div>
         <div class="flex gap-3">
             <div class="w-24 h-24 shrink-0 rounded-2xl bg-slate-900 border border-blue-900/50 overflow-hidden" id="cover-prev-${i}">${cover}</div>
@@ -198,7 +204,7 @@ function card(s) {
         <p id="err-${i}" class="text-xs text-red-400 hidden"></p>
         <div class="flex gap-2">
             <button id="save-${i}" class="flex-1 bg-gradient-to-r from-yellow-400 to-amber-500 text-blue-950 font-bold rounded-xl py-2 text-sm hover:from-yellow-300 hover:to-amber-400 transition">Sove</button>
-            ${s.empty ? '' : `<button id="del-${i}" class="px-3 rounded-xl border border-red-500/40 text-red-400 hover:bg-red-500/10 transition" title="Efase"><i class="fa-solid fa-trash"></i></button>`}
+            ${s.empty ? '' : `<button id="live-${i}" class="px-4 rounded-xl text-sm font-extrabold tracking-wide text-white transition ${liveSlot === i ? 'bg-red-500 ring-2 ring-red-300/60' : 'bg-red-600 hover:bg-red-500'}" title="Voye emisyon sa a live (sample an premye)">LIVE</button><button id="del-${i}" class="px-3 rounded-xl border border-red-500/40 text-red-400 hover:bg-red-500/10 transition" title="Efase"><i class="fa-solid fa-trash"></i></button>`}
         </div>
     </div>`;
 }
@@ -231,6 +237,15 @@ function bindCard(i) {
             err.textContent = e.message; err.classList.remove('hidden');
             btn.disabled = false; btn.textContent = 'Sove'; $('prog-' + i).classList.add('hidden');
         }
+    });
+    const liveBtn = $('live-' + i);
+    if (liveBtn) liveBtn.addEventListener('click', async () => {
+        liveBtn.disabled = true;
+        try {
+            await jsonSend('POST', '/api/admin/live', { slot: i });
+            toast('Emisyon ' + hourLabel(i) + ' ap voye live (sample an premye).');
+        } catch (e) { toast(e.message); }
+        loadShows();
     });
     const del = $('del-' + i);
     if (del) del.addEventListener('click', async () => {

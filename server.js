@@ -87,9 +87,9 @@ async function loadDb() {
     }
   } catch {}
   try {
-    dbCache = raw ? JSON.parse(raw) : { shows: {}, samples: [] };
+    dbCache = raw ? JSON.parse(raw) : { shows: {}, samples: [], live: null };
   } catch {
-    dbCache = { shows: {}, samples: [] };
+    dbCache = { shows: {}, samples: [], live: null };
   }
   return dbCache;
 }
@@ -159,7 +159,7 @@ app.get("/api/playlist", wrap(async (req, res) => {
   for (let i = 0; i < SLOTS; i++) if (db.shows[i]) shows.push({ slot: i, ...withUrls(db.shows[i]) });
   const samples = db.samples.map((s) => ({ id: s.id, name: s.name, audioUrl: storage.url(s.audio) }));
   const hour = Number(new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hour12: false, timeZone: RADIO_TZ }).format(new Date())) % 24;
-  res.json({ shows, samples, currentSlot: hour });
+  res.json({ shows, samples, currentSlot: hour, live: db.live || null });
 }));
 
 app.get("/api/admin/me", (req, res) =>
@@ -258,12 +258,30 @@ app.put("/api/admin/shows/:slot", requireAdmin, express.json(), wrap(async (req,
   res.json({ slot, ...withUrls(show) });
 }));
 
+// Admin picks the live show. Every call bumps `seq`, so listeners hear a sample and then the show again.
+app.post("/api/admin/live", requireAdmin, express.json(), wrap(async (req, res) => {
+  const slot = Number(req.body && req.body.slot);
+  const db = await loadDb();
+  if (!Number.isInteger(slot) || !db.shows[slot]) return res.status(400).json({ error: "Emisyon sa a pa egziste." });
+  db.live = { slot, seq: ((db.live && db.live.seq) || 0) + 1, at: new Date().toISOString() };
+  await saveDb(db);
+  res.json(db.live);
+}));
+
+app.delete("/api/admin/live", requireAdmin, wrap(async (req, res) => {
+  const db = await loadDb();
+  db.live = db.live ? { slot: null, seq: db.live.seq, at: new Date().toISOString() } : null;
+  await saveDb(db);
+  res.json({ ok: true });
+}));
+
 app.delete("/api/admin/shows/:slot", requireAdmin, wrap(async (req, res) => {
   const slot = Number(req.params.slot);
   const db = await loadDb();
   const old = db.shows[slot];
   if (old) {
     delete db.shows[slot];
+    if (db.live && db.live.slot === slot) db.live = { slot: null, seq: db.live.seq, at: new Date().toISOString() };
     await saveDb(db);
     await storage.remove(old.audio);
     await storage.remove(old.cover);

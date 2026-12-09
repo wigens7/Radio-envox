@@ -252,6 +252,7 @@
                 const r = await fetch('/api/playlist');
                 if (r.ok) playlist = await r.json();
             } catch (e) {}
+            checkLive();
             renderSchedule();
         }
         const escHtml = (t) => String(t ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
@@ -261,6 +262,7 @@
             if (!playlist.shows.length) { box.innerHTML = '<p class="text-sm text-slate-500">Pa gen emisyon ankò.</p>'; return; }
             box.innerHTML = playlist.shows.map(sh => {
                 const active = isPlaying && phase === 'show' && currentSlot === sh.slot;
+                const isLive = playlist.live && playlist.live.slot === sh.slot;
                 const thumb = sh.coverUrl
                     ? `<img src="${escHtml(sh.coverUrl)}" alt="" class="w-12 h-12 rounded-xl object-cover border border-yellow-400/30 shrink-0">`
                     : `<div class="w-12 h-12 rounded-xl bg-yellow-400/10 border border-yellow-400/30 flex items-center justify-center text-yellow-400 font-bold text-xs shrink-0">${hourLabel(sh.slot)}</div>`;
@@ -270,9 +272,7 @@
                         <h4 class="text-sm font-bold text-white truncate">${escHtml(sh.title)}</h4>
                         <p class="text-xs text-slate-400 truncate">${hourLabel(sh.slot)}${sh.host ? ' &middot; ' + escHtml(sh.host) : ''}</p>
                     </div>
-                    <button onclick="goLive(${sh.slot})" class="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold tracking-wide transition shadow shadow-red-600/30">
-                        <span class="w-2 h-2 rounded-full bg-white ${active ? 'animate-ping' : ''}"></span> LIVE
-                    </button>
+                    ${isLive ? '<span class="shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-red-600 text-white text-xs font-extrabold tracking-wide"><span class="w-2 h-2 rounded-full bg-white animate-ping"></span> LIVE</span>' : ''}
                 </div>`;
             }).join('');
         }
@@ -310,7 +310,9 @@
             return true;
         }
         async function advance() {
+            const before = phase, beforeSlot = pendingSlot;
             await refreshPlaylist();
+            if (phase !== before || pendingSlot !== beforeSlot) return; // a live change from the admin took over
             if (phase === 'show') {
                 if (playSample()) return;
                 return playShow(showFrom(currentSlot, true) || showBySlot(currentSlot));
@@ -341,7 +343,7 @@
             setPlayIcon(true);
             if (audioEl.src && audioEl.currentSrc) { audioEl.play().catch(onPlayError); return; }
             await refreshPlaylist();
-            const first = showFrom(playlist.currentSlot, false);
+            const first = (playlist.live && playlist.live.slot !== null && showBySlot(playlist.live.slot)) || showFrom(playlist.currentSlot, false);
             if (!first) {
                 isPlaying = false; setPlayIcon(false);
                 showNowPlaying('Kounye a la a', 'Pa gen emisyon ankò', 'Tounen talè a', null);
@@ -349,13 +351,19 @@
             }
             playShow(first);
         }
-        // LIVE button on a show: sample first, then that show streams in the main player.
-        async function goLive(slot) {
-            await refreshPlaylist();
+        // The admin decides what is live. Each admin click bumps live.seq: playing listeners hear a sample, then that show.
+        let seenLiveSeq = null; // null until the first playlist fetch
+        function checkLive() {
+            const live = playlist.live;
+            const seq = live ? live.seq : 0;
+            if (seenLiveSeq === null) { seenLiveSeq = seq; return; }
+            if (seq === seenLiveSeq) return;
+            seenLiveSeq = seq;
+            if (live && live.slot !== null && isPlaying) liveNow(live.slot);
+        }
+        function liveNow(slot) {
             const show = showBySlot(slot);
             if (!show) return;
-            isPlaying = true;
-            setPlayIcon(true);
             errorStreak = 0;
             currentSlot = slot;
             if (playlist.samples.length) {
@@ -364,7 +372,6 @@
             } else {
                 playShow(show);
             }
-            window.scrollTo({ top: 0, behavior: 'smooth' });
         }
         function playerNext() { if (isPlaying) advance(); }
         function playerPrev() {
@@ -377,6 +384,7 @@
             playShow(prev || showBySlot(currentSlot));
         }
         refreshPlaylist();
+        setInterval(refreshPlaylist, 5000);
         document.getElementById('volume').addEventListener('input', (e) => { audioEl.volume = e.target.value / 100; });
 
         // Auth (front-end only: no server account yet; password is never stored)
