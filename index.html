@@ -71,6 +71,14 @@
                     <i class="fa-solid fa-star"></i>
                     <span class="hidden md:inline font-medium">Fòorite</span>
                 </button>
+                <div id="auth-guest" class="flex items-center gap-2">
+                    <button onclick="openAuth('login')" class="px-3 py-1.5 rounded-xl text-sm font-semibold text-white border border-blue-700/50 hover:bg-blue-900/60 transition">Konekte</button>
+                    <button onclick="openAuth('signup')" class="px-3 py-1.5 rounded-xl text-sm font-bold bg-gradient-to-r from-yellow-400 to-amber-500 text-blue-950 hover:from-yellow-300 hover:to-amber-400 transition shadow shadow-yellow-500/20">Enskri</button>
+                </div>
+                <div id="auth-user" class="hidden items-center gap-2">
+                    <span class="text-sm text-yellow-400 font-semibold flex items-center gap-1.5"><i class="fa-solid fa-circle-user"></i><span id="user-name"></span></span>
+                    <button onclick="logout()" class="px-3 py-1.5 rounded-xl text-sm text-slate-300 border border-blue-700/50 hover:bg-blue-900/60 transition">Dekonekte</button>
+                </div>
                 <button onclick="toggleMobileMenu()" class="md:hidden text-yellow-400 hover:text-white p-2">
                     <i id="menu-icon" class="fa-solid fa-bars text-xl"></i>
                 </button>
@@ -191,6 +199,26 @@
 
     </main>
 
+    <!-- Auth Modal -->
+    <div id="auth-modal" class="hidden fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this)closeAuth()">
+        <div class="w-full max-w-sm bg-cardBg border border-blue-900/50 rounded-3xl p-6 shadow-2xl">
+            <div class="flex items-center justify-between mb-4">
+                <h3 id="auth-title" class="text-lg font-extrabold text-white"></h3>
+                <button onclick="closeAuth()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button>
+            </div>
+            <form id="auth-form" onsubmit="submitAuth(event)" class="flex flex-col gap-3">
+                <input id="auth-name" type="text" placeholder="Non ou" autocomplete="name" class="bg-slate-950 border border-blue-900/60 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-yellow-400 placeholder-slate-500">
+                <input id="auth-email" type="email" required placeholder="Imèl" autocomplete="email" class="bg-slate-950 border border-blue-900/60 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-yellow-400 placeholder-slate-500">
+                <input id="auth-pass" type="password" required minlength="6" placeholder="Modpas (6 karaktè minimòm)" class="bg-slate-950 border border-blue-900/60 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-yellow-400 placeholder-slate-500">
+                <button type="submit" id="auth-submit" class="mt-1 bg-gradient-to-r from-yellow-400 to-amber-500 text-blue-950 font-bold rounded-xl py-2.5 text-sm hover:from-yellow-300 hover:to-amber-400 transition"></button>
+            </form>
+            <p class="text-xs text-slate-400 mt-4 text-center">
+                <span id="auth-switch-text"></span>
+                <button onclick="openAuth(authMode==='login'?'signup':'login')" id="auth-switch" class="text-yellow-400 font-semibold hover:underline"></button>
+            </p>
+        </div>
+    </div>
+
     <!-- Footer -->
     <footer class="border-t border-blue-900/40 bg-cardBg py-4 text-center text-xs text-slate-400">
         &copy; 2026 Radio Envox. Tout dwa rezève.
@@ -222,6 +250,50 @@
             }
         }
 
+        // Auth (front-end only: no server account yet; password is never stored)
+        let authMode = 'login';
+        let currentUser = null;
+        try { currentUser = JSON.parse(localStorage.getItem('envox_user')); } catch (e) {}
+
+        function renderAuth() {
+            document.getElementById('auth-guest').classList.toggle('hidden', !!currentUser);
+            const u = document.getElementById('auth-user');
+            u.classList.toggle('hidden', !currentUser);
+            u.classList.toggle('flex', !!currentUser);
+            document.getElementById('user-name').textContent = currentUser ? currentUser.name : '';
+        }
+        function openAuth(mode) {
+            authMode = mode;
+            const signup = mode === 'signup';
+            document.getElementById('auth-title').textContent = signup ? 'Kreye yon kont' : 'Konekte';
+            document.getElementById('auth-submit').textContent = signup ? 'Enskri' : 'Konekte';
+            document.getElementById('auth-name').classList.toggle('hidden', !signup);
+            document.getElementById('auth-name').required = signup;
+            document.getElementById('auth-switch-text').textContent = signup ? 'Ou gen yon kont deja?' : 'Ou poko gen kont?';
+            document.getElementById('auth-switch').textContent = signup ? 'Konekte' : 'Enskri';
+            document.getElementById('auth-modal').classList.remove('hidden');
+        }
+        function closeAuth() {
+            document.getElementById('auth-modal').classList.add('hidden');
+            document.getElementById('auth-form').reset();
+        }
+        function submitAuth(e) {
+            e.preventDefault();
+            const email = document.getElementById('auth-email').value.trim();
+            const name = authMode === 'signup' ? document.getElementById('auth-name').value.trim() : email.split('@')[0];
+            currentUser = { name, email };
+            localStorage.setItem('envox_user', JSON.stringify(currentUser));
+            closeAuth();
+            renderAuth();
+        }
+        function logout() {
+            currentUser = null;
+            localStorage.removeItem('envox_user');
+            renderAuth();
+        }
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAuth(); });
+        renderAuth();
+
         // Live chat rendering
         const NAME_COLORS = ['text-yellow-400','text-blue-400','text-yellow-300','text-blue-300','text-emerald-400','text-pink-400','text-orange-400','text-cyan-400'];
         const MAX_MESSAGES = 80;
@@ -240,7 +312,7 @@
         function sendMessage() {
             const input = document.getElementById('chat-input');
             if (input.value.trim() !== '') {
-                addMessage('Ou menm', input.value, 'text-yellow-300');
+                addMessage(currentUser ? currentUser.name : 'Ou menm', input.value, 'text-yellow-300');
                 input.value = '';
                 const box = document.getElementById('chat-messages');
                 box.scrollTop = box.scrollHeight;
