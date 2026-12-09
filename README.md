@@ -1,6 +1,6 @@
-# Radio Lakay
+# Radio Envox
 
-Dashboard Radio Lakay la ak yon sèvè Node.js + Express.
+Dashboard Radio Envox la ak yon sèvè Node.js + Express.
 
 ## Kòmanse lokalman
 

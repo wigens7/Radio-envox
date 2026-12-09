@@ -13,5 +13,5 @@ app.get("/", (req, res) => {
 });
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Radio Lakay ap kouri sou pò ${PORT}`);
+  console.log(`Radio Envox ap kouri sou pò ${PORT}`);
 });
