@@ -57,7 +57,7 @@
 
         <!-- Shows tab -->
         <section id="tab-shows">
-            <p class="text-sm text-slate-400 mb-4">24 emisyon, youn pa èdtan, chak 60 minit. Chak emisyon bezwen yon MP3 ak yon cover.</p>
+            <p class="text-sm text-slate-400 mb-4">24 emisyon, youn pa èdtan. Chak emisyon bezwen yon fichye audio (maks 60 MB, nenpòt dire) ak yon cover. Ant chak audio, yon sample jwe.</p>
             <div id="shows-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
         </section>
 
@@ -69,8 +69,8 @@
                     <input id="sample-name" type="text" maxlength="100" class="mt-1 w-full bg-slate-950 border border-blue-900/60 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-yellow-400">
                 </div>
                 <div class="flex-1">
-                    <label class="text-xs text-slate-400">Fichye MP3</label>
-                    <input id="sample-file" type="file" accept=".mp3,audio/mpeg" required class="mt-1 w-full text-sm text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-yellow-400 file:px-3 file:py-2 file:font-semibold">
+                    <label class="text-xs text-slate-400">Fichye audio (maks 60 MB)</label>
+                    <input id="sample-file" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" required class="mt-1 w-full text-sm text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-yellow-400 file:px-3 file:py-2 file:font-semibold">
                 </div>
                 <button class="bg-gradient-to-r from-yellow-400 to-amber-500 text-blue-950 font-bold rounded-xl px-5 py-2.5 text-sm hover:from-yellow-300 hover:to-amber-400 transition"><i class="fa-solid fa-upload mr-1.5"></i>Upload</button>
             </form>
@@ -137,8 +137,14 @@ function send(method, url, body, onProgress, headers) {
 const jsonSend = (method, url, obj) => send(method, url, JSON.stringify(obj), null, { 'Content-Type': 'application/json' });
 // Upload one file: ask the server for a key + URL, then PUT the file straight to storage.
 async function uploadFile(kind, file, onProgress) {
-    if (kind !== 'cover' && !/\.mp3$/i.test(file.name)) throw new Error('Fichye a dwe yon MP3.');
-    const type = kind === 'cover' ? file.type : 'audio/mpeg';
+    const AUDIO_EXT = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac' };
+    let type = file.type;
+    if (kind !== 'cover') {
+        if (file.size > 60 * 1048576) throw new Error('Fichye a twò gwo (maks 60 MB).');
+        const ext = (file.name.split('.').pop() || '').toLowerCase();
+        if (!AUDIO_EXT[ext]) throw new Error('Fichye a dwe yon audio (MP3, M4A, AAC, WAV, OGG oswa FLAC).');
+        type = AUDIO_EXT[ext];
+    }
     const { key, uploadUrl } = await jsonSend('POST', '/api/admin/upload-url', { kind, contentType: type, size: file.size });
     try {
         await send('PUT', uploadUrl, file, onProgress, { 'Content-Type': type });
@@ -167,7 +173,6 @@ async function loadShows() {
 function card(s) {
     const i = s.slot;
     const cover = s.cover ? `<img src="${esc(s.coverUrl)}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-slate-600"><i class="fa-regular fa-image text-3xl"></i></div>`;
-    const warn = !s.empty && Math.abs(s.durationSec - 3600) > 120 ? `<span class="text-amber-400">(pa 60 min)</span>` : '';
     return `
     <div class="bg-cardBg border border-blue-900/40 rounded-3xl p-4 flex flex-col gap-3" id="card-${i}">
         <div class="flex items-center justify-between">
@@ -181,10 +186,10 @@ function card(s) {
                 <input id="host-${i}" type="text" maxlength="100" placeholder="Animatè" value="${esc(s.host)}" class="w-full bg-slate-950 border border-blue-900/60 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-yellow-400 placeholder-slate-500">
             </div>
         </div>
-        <label class="text-xs text-slate-400">MP3 ${s.audioName ? `<span class="text-slate-300">- ${esc(s.audioName)}</span>` : ''}
-            <input id="audio-${i}" type="file" accept=".mp3,audio/mpeg" class="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-yellow-400 file:px-3 file:py-1.5 file:font-semibold">
+        <label class="text-xs text-slate-400">Audio (maks 60 MB) ${s.audioName ? `<span class="text-slate-300">- ${esc(s.audioName)}</span>` : ''}
+            <input id="audio-${i}" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" class="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-yellow-400 file:px-3 file:py-1.5 file:font-semibold">
         </label>
-        <p id="dur-${i}" class="text-xs text-slate-400">${s.empty ? '' : 'Dire: ' + fmtDur(s.durationSec) + ' ' + warn}</p>
+        <p id="dur-${i}" class="text-xs text-slate-400">${s.empty ? '' : 'Dire: ' + fmtDur(s.durationSec)}</p>
         ${s.audio ? `<audio controls preload="none" src="${esc(s.audioUrl)}" class="w-full h-9"></audio>` : ''}
         <label class="text-xs text-slate-400">Cover (JPG, PNG, WEBP)
             <input id="cover-${i}" type="file" accept="image/jpeg,image/png,image/webp" class="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-yellow-400 file:px-3 file:py-1.5 file:font-semibold">
@@ -203,8 +208,7 @@ function bindCard(i) {
     $('audio-' + i).addEventListener('change', async (e) => {
         const f = e.target.files[0]; if (!f) return;
         durationSec = await audioDuration(f);
-        const ok = Math.abs(durationSec - 3600) <= 120;
-        durEl.innerHTML = `Dire: ${fmtDur(durationSec)} ` + (ok ? '<span class="text-emerald-400">OK (60 min)</span>' : '<span class="text-amber-400">Atansyon: emisyon an dwe dire 60 minit</span>');
+        durEl.textContent = 'Dire: ' + fmtDur(durationSec) + ' - ' + fmtSize(f.size) + (f.size > 60 * 1048576 ? ' (twò gwo, maks 60 MB)' : '');
     });
     $('cover-' + i).addEventListener('change', (e) => {
         const f = e.target.files[0]; if (!f) return;

@@ -15,7 +15,8 @@ const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
 const SESSION_SECRET = process.env.SESSION_SECRET || ADMIN_PASSWORD;
 const SLOTS = 24;
 const SESSION_MS = 12 * 60 * 60 * 1000;
-const MAX_AUDIO = 300 * 1024 * 1024;
+const MAX_AUDIO = 60 * 1024 * 1024;
+const RADIO_TZ = process.env.RADIO_TZ || "America/Port-au-Prince";
 const MAX_COVER = 5 * 1024 * 1024;
 
 // ---------- storage: Cloudflare R2 when configured, local disk otherwise ----------
@@ -41,7 +42,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
 if (!useR2) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-const KEY_RE = /^(audio|cover|sample)\/[a-f0-9]{24}\.(mp3|jpg|png|webp)$/;
+const KEY_RE = /^(audio|cover|sample)\/[a-f0-9]{24}\.(mp3|m4a|aac|wav|ogg|flac|jpg|png|webp)$/;
 const localPath = (key) => path.join(UPLOAD_DIR, key.replace("/", "_"));
 
 const storage = {
@@ -151,6 +152,16 @@ app.get("/api/shows", wrap(async (req, res) => {
   res.json({ shows });
 }));
 
+// Public: everything the player needs. currentSlot is the hour in RADIO_TZ so every listener starts on the same show.
+app.get("/api/playlist", wrap(async (req, res) => {
+  const db = await loadDb();
+  const shows = [];
+  for (let i = 0; i < SLOTS; i++) if (db.shows[i]) shows.push({ slot: i, ...withUrls(db.shows[i]) });
+  const samples = db.samples.map((s) => ({ id: s.id, name: s.name, audioUrl: storage.url(s.audio) }));
+  const hour = Number(new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hour12: false, timeZone: RADIO_TZ }).format(new Date())) % 24;
+  res.json({ shows, samples, currentSlot: hour });
+}));
+
 app.get("/api/admin/me", (req, res) =>
   res.json({ admin: isAdmin(req), configured: !!ADMIN_PASSWORD, emailRequired: !!ADMIN_EMAIL, storage: useR2 ? "r2" : "local" }));
 
@@ -177,9 +188,14 @@ app.post("/api/admin/logout", (req, res) => {
 });
 
 // Step 1 of an upload: the server picks the key and returns where to PUT the file.
+const AUDIO_TYPES = {
+  "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/m4a": "m4a",
+  "audio/aac": "aac", "audio/x-aac": "aac", "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav",
+  "audio/ogg": "ogg", "audio/flac": "flac", "audio/x-flac": "flac",
+};
 const KINDS = {
-  audio: { types: { "audio/mpeg": "mp3", "audio/mp3": "mp3" }, max: MAX_AUDIO, prefix: "audio" },
-  sample: { types: { "audio/mpeg": "mp3", "audio/mp3": "mp3" }, max: MAX_AUDIO, prefix: "sample" },
+  audio: { types: AUDIO_TYPES, max: MAX_AUDIO, prefix: "audio" },
+  sample: { types: AUDIO_TYPES, max: MAX_AUDIO, prefix: "sample" },
   cover: { types: { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }, max: MAX_COVER, prefix: "cover" },
 };
 app.post("/api/admin/upload-url", requireAdmin, express.json(), wrap(async (req, res) => {
@@ -187,7 +203,7 @@ app.post("/api/admin/upload-url", requireAdmin, express.json(), wrap(async (req,
   const k = KINDS[kind];
   if (!k) return res.status(400).json({ error: "Tip fichye pa valid." });
   const ext = k.types[contentType];
-  if (!ext) return res.status(400).json({ error: kind === "cover" ? "Cover a dwe yon imaj JPG, PNG oswa WEBP." : "Fichye audio a dwe yon MP3." });
+  if (!ext) return res.status(400).json({ error: kind === "cover" ? "Cover a dwe yon imaj JPG, PNG oswa WEBP." : "Fichye a dwe yon audio (MP3, M4A, AAC, WAV, OGG oswa FLAC)." });
   if (!Number.isInteger(size) || size <= 0 || size > k.max) {
     return res.status(400).json({ error: `Fichye a twò gwo (maks ${Math.round(k.max / 1048576)} MB).` });
   }
@@ -266,7 +282,7 @@ app.post("/api/admin/samples", requireAdmin, express.json(), wrap(async (req, re
   const db = await loadDb();
   const sample = {
     id: crypto.randomBytes(6).toString("hex"),
-    name: String(b.name || "").trim().slice(0, 100) || String(b.audioName || "sample").replace(/\.mp3$/i, "").slice(0, 100),
+    name: String(b.name || "").trim().slice(0, 100) || String(b.audioName || "sample").replace(/\.[a-z0-9]+$/i, "").slice(0, 100),
     audio: b.audioKey,
     size: await storage.size(b.audioKey),
     durationSec: Number(b.durationSec) || 0,
