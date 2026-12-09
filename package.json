@@ -1,8 +1,8 @@
 {
-  "name": "radio-lakay",
+  "name": "radio-envox",
   "version": "1.0.0",
   "private": true,
-  "description": "Radio Lakay audio streaming dashboard",
+  "description": "Radio Envox audio streaming dashboard",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
