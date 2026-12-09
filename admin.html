@@ -54,12 +54,31 @@
         <div class="flex gap-2 mb-6">
             <button data-tab="shows" class="tab-btn px-4 py-2 rounded-xl text-sm font-bold border transition">Emisyon <span id="shows-count" class="ml-1 text-xs opacity-80"></span></button>
             <button data-tab="samples" class="tab-btn px-4 py-2 rounded-xl text-sm font-bold border transition">Sample</button>
+            <button data-tab="pad" class="tab-btn px-4 py-2 rounded-xl text-sm font-bold border transition">PAD</button>
+        </div>
+
+        <!-- Admin live monitor: the admin hears the same stream as the public -->
+        <div class="bg-cardBg border border-blue-900/40 rounded-2xl p-3 mb-6 flex items-center gap-3">
+            <button id="mon-btn" class="w-11 h-11 shrink-0 rounded-full bg-gradient-to-r from-yellow-400 to-amber-500 text-blue-950 flex items-center justify-center"><i id="mon-icon" class="fa-solid fa-play"></i></button>
+            <div class="min-w-0 flex-1">
+                <p id="mon-label" class="text-[11px] uppercase tracking-wider text-yellow-400 font-bold">Koute live la</p>
+                <p id="mon-title" class="text-sm font-bold truncate">Peze play pou tande sa piblik la tande</p>
+            </div>
+            <i class="fa-solid fa-volume-high text-yellow-400"></i>
+            <input id="mon-vol" type="range" min="0" max="100" value="100" class="w-24 accent-yellow-400">
         </div>
 
         <!-- Shows tab -->
         <section id="tab-shows">
             <p class="text-sm text-slate-400 mb-4">Klike LIVE sou yon emisyon pou voye l bay tout koutè: yon sample jwe an premye, apre sa emisyon an kòmanse. 24 emisyon, youn pa èdtan. Chak emisyon bezwen yon fichye audio (maks 60 MB, nenpòt dire) ak yon cover. Ant chak audio, yon sample jwe.</p>
             <div id="shows-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+        </section>
+
+        <!-- PAD tab -->
+        <section id="tab-pad" class="hidden">
+            <p class="text-sm text-slate-400 mb-4">6 bouton spot (audio mwens ke 8 segond). Lè w peze yon bouton, spot la jwe sou emisyon an (emisyon an pa kanpe), pou piblik la ak pou ou.</p>
+            <p id="pad-error" class="text-sm text-red-400 mb-3 hidden"></p>
+            <div id="pad-grid" class="grid grid-cols-2 md:grid-cols-3 gap-4"></div>
         </section>
 
         <!-- Samples tab -->
@@ -108,11 +127,12 @@ $('login-form').addEventListener('submit', async (e) => {
 });
 $('stop-live-btn').addEventListener('click', async () => { await fetch('/api/admin/live', { method: 'DELETE' }); toast('Live sispann.'); loadShows(); });
 $('logout-btn').addEventListener('click', async () => { await fetch('/api/admin/logout', { method: 'POST' }); location.reload(); });
-function showAdmin() { $('admin-view').classList.remove('hidden'); setTab('shows'); loadShows(); loadSamples(); }
+function showAdmin() { $('admin-view').classList.remove('hidden'); setTab('shows'); loadShows(); loadSamples(); loadPads(); startMonitor(); }
 
 function setTab(t) {
     $('tab-shows').classList.toggle('hidden', t !== 'shows');
     $('tab-samples').classList.toggle('hidden', t !== 'samples');
+    $('tab-pad').classList.toggle('hidden', t !== 'pad');
     document.querySelectorAll('.tab-btn').forEach(b => {
         const on = b.dataset.tab === t;
         b.className = 'tab-btn px-4 py-2 rounded-xl text-sm font-bold border transition ' + (on ? 'bg-yellow-400 text-blue-950 border-yellow-400' : 'text-slate-300 border-blue-700/50 hover:bg-blue-900/60');
@@ -286,6 +306,89 @@ $('sample-form').addEventListener('submit', async (e) => {
     } catch (e2) { err.textContent = e2.message; err.classList.remove('hidden'); }
     $('sample-progress').classList.add('hidden'); $('sample-bar').style.width = '0';
 });
+
+// ---- PAD ----
+const padAudio = [];   // preloaded spot audio, so a press plays at once
+let pads = [];
+async function loadPads() {
+    pads = (await (await fetch('/api/admin/pads')).json()).pads;
+    $('pad-grid').innerHTML = pads.map((p, i) => `
+        <div class="bg-cardBg border border-blue-900/40 rounded-2xl p-3 flex flex-col gap-2">
+            ${p ? `<button data-fire="${i}" class="h-24 rounded-xl bg-gradient-to-br from-yellow-400 to-amber-600 text-blue-950 font-extrabold text-sm px-2 active:scale-95 transition"><i class="fa-solid fa-bullhorn block text-xl mb-1"></i>${esc(p.name)}</button>
+                   <p class="text-xs text-slate-400 text-center">${p.durationSec.toFixed(1)} s</p>`
+                : `<div class="h-24 rounded-xl border border-dashed border-blue-800/60 flex items-center justify-center text-slate-500 text-sm">Pad ${i + 1} vid</div>`}
+            <input data-name="${i}" type="text" maxlength="40" placeholder="Non spot la" value="${esc(p ? p.name : '')}" class="bg-slate-950 border border-blue-900/60 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-yellow-400">
+            <input data-file="${i}" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" class="text-xs text-slate-300 file:mr-2 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-white file:px-2 file:py-1">
+            ${p ? `<button data-clear="${i}" class="text-xs text-red-400 hover:underline">Efase</button>` : ''}
+        </div>`).join('');
+    pads.forEach((p, i) => { if (p) { const au = new Audio(p.audioUrl); au.preload = 'auto'; padAudio[i] = au; } else padAudio[i] = null; });
+    document.querySelectorAll('[data-fire]').forEach(b => b.addEventListener('click', () => firePad(Number(b.dataset.fire))));
+    document.querySelectorAll('[data-clear]').forEach(b => b.addEventListener('click', async () => {
+        if (!confirm('Efase spot sa a ?')) return;
+        await fetch('/api/admin/pads/' + b.dataset.clear, { method: 'DELETE' }); loadPads();
+    }));
+    document.querySelectorAll('[data-file]').forEach(inp => inp.addEventListener('change', () => uploadPad(Number(inp.dataset.file), inp)));
+}
+async function uploadPad(i, inp) {
+    const f = inp.files[0]; if (!f) return;
+    const err = $('pad-error'); err.classList.add('hidden');
+    try {
+        const dur = await audioDuration(f);
+        if (!(dur > 0)) throw new Error('Mwen pa ka li dire audio a.');
+        if (dur >= 8) throw new Error('Spot la dwe dire mwens ke 8 segond (sa a: ' + dur.toFixed(1) + ' s).');
+        const name = document.querySelector(`[data-name="${i}"]`).value || f.name.replace(/\.[a-z0-9]+$/i, '');
+        const audioKey = await uploadFile('sample', f);
+        await jsonSend('PUT', '/api/admin/pads/' + i, { name, audioKey, audioName: f.name, durationSec: dur });
+        toast('Spot ' + (i + 1) + ' sove.'); loadPads();
+    } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); inp.value = ''; }
+}
+async function firePad(i) {
+    const au = padAudio[i];
+    if (au) { const c = au.cloneNode(); c.volume = mon.vol; c.play().catch(() => {}); } // the admin hears it at once
+    const ev = await jsonSend('POST', '/api/admin/pads/' + i + '/fire', {}).catch(e => { toast(e.message); });
+    if (ev) mon.seenPad = ev.seq;
+}
+
+// ---- Admin live monitor (same timeline as the public player) ----
+const mon = { el: new Audio(), on: false, vol: 1, pl: { shows: [], samples: [], pads: [] }, skew: 0, seenLive: null, seenPad: null, pendingSlot: null };
+function monShow(label, title) { $('mon-label').textContent = label; $('mon-title').textContent = title; }
+function monTune() {
+    const live = mon.pl.live, show = live && live.slot !== null ? mon.pl.shows.find(s => s.slot === live.slot) : null;
+    if (!show) { monShow('Koute live la', 'Pa gen emisyon live kounye a'); mon.el.pause(); return; }
+    const elapsed = Math.max(0, (Date.now() + mon.skew - live.at) / 1000);
+    const sample = mon.pl.samples.find(x => x.id === live.sampleId), sd = sample ? (sample.durationSec || 0) : 0;
+    const start = (src, off) => {
+        mon.el.src = src;
+        if (off > 1) mon.el.addEventListener('loadedmetadata', () => { try { mon.el.currentTime = off; } catch (e) {} }, { once: true });
+        mon.el.play().catch(() => {});
+    };
+    if (sample && elapsed < sd) { mon.pendingSlot = show.slot; monShow('Sample', sample.name); return start(sample.audioUrl, elapsed); }
+    const into = elapsed - sd;
+    if (show.durationSec && into > show.durationSec + 2) { monShow('Koute live la', 'Emisyon live la fini'); mon.el.pause(); return; }
+    mon.pendingSlot = null; monShow('LIVE', show.title); start(show.audioUrl, into);
+}
+mon.el.addEventListener('ended', () => {
+    const show = mon.pendingSlot !== null && mon.pl.shows.find(s => s.slot === mon.pendingSlot);
+    if (show && mon.on) { mon.pendingSlot = null; monShow('LIVE', show.title); mon.el.src = show.audioUrl; mon.el.play().catch(() => {}); }
+});
+async function monRefresh() {
+    try { const r = await fetch('/api/playlist'); if (!r.ok) return; mon.pl = await r.json(); mon.skew = (mon.pl.now || Date.now()) - Date.now(); } catch (e) { return; }
+    const lseq = mon.pl.live ? mon.pl.live.seq : 0;
+    if (mon.seenLive === null) mon.seenLive = lseq;
+    else if (lseq !== mon.seenLive) { mon.seenLive = lseq; if (mon.on) monTune(); }
+    const ev = mon.pl.padEvent, pseq = ev ? ev.seq : 0;
+    mon.seenPad = pseq;
+}
+function startMonitor() {
+    monRefresh(); setInterval(monRefresh, 2000);
+    $('mon-btn').addEventListener('click', async () => {
+        mon.on = !mon.on;
+        $('mon-icon').className = 'fa-solid ' + (mon.on ? 'fa-stop' : 'fa-play');
+        if (!mon.on) { mon.el.pause(); return; }
+        await monRefresh(); mon.el.volume = mon.vol; monTune();
+    });
+    $('mon-vol').addEventListener('input', (e) => { mon.vol = e.target.value / 100; mon.el.volume = mon.vol; });
+}
 
 init();
 </script>
