@@ -134,7 +134,7 @@
                     <!-- Volume Control & Listeners Counter -->
                     <div class="flex items-center justify-between text-xs text-slate-300 pt-3 border-t border-blue-900/40">
                         <div class="flex items-center gap-2">
-                            <i class="fa-solid fa-volume-high text-yellow-400"></i>
+                            <i id="vol-icon" class="fa-solid fa-volume-high text-yellow-400"></i>
                             <input id="volume" type="range" min="0" max="100" value="80" class="w-20 md:w-28 accent-yellow-400 cursor-pointer">
                         </div>
                         <div class="flex items-center gap-1.5 text-yellow-400 font-semibold bg-blue-950/80 px-2.5 py-1 rounded-lg border border-blue-800/50">
@@ -239,7 +239,15 @@
         const DEFAULT_COVER = document.getElementById('cover-img').src;
 
         function setPlayIcon(playing) {
-            document.getElementById('play-icon').className = playing ? "fa-solid fa-pause text-xl" : "fa-solid fa-play text-xl ml-0.5";
+            const vol = audioEl.volume;
+            document.getElementById('play-icon').className = !playing ? "fa-solid fa-play text-xl ml-0.5"
+                : (vol === 0 ? "fa-solid fa-volume-xmark text-xl" : "fa-solid fa-volume-high text-xl");
+        }
+        function setVolume(pct) {
+            audioEl.volume = pct / 100;
+            document.getElementById('volume').value = pct;
+            document.getElementById('vol-icon').className = "fa-solid " + (pct === 0 ? "fa-volume-xmark" : "fa-volume-high") + " text-yellow-400";
+            setPlayIcon(isPlaying);
         }
         function showNowPlaying(label, title, sub, cover) {
             document.getElementById('now-label').textContent = label;
@@ -338,9 +346,10 @@
         audioEl.addEventListener('playing', () => { errorStreak = 0; });
 
         async function togglePlay() {
-            if (isPlaying) { stopPlayer(); return; }
+            // Live stream: the button never pauses. While playing it toggles volume 0% <-> 100%.
+            if (isPlaying) { setVolume(audioEl.volume === 0 ? 100 : 0); return; }
             isPlaying = true;
-            setPlayIcon(true);
+            setVolume(100);
             if (audioEl.src && audioEl.currentSrc) { audioEl.play().catch(onPlayError); return; }
             await refreshPlaylist();
             const first = (playlist.live && playlist.live.slot !== null && showBySlot(playlist.live.slot)) || showFrom(playlist.currentSlot, false);
@@ -385,7 +394,7 @@
         }
         refreshPlaylist();
         setInterval(refreshPlaylist, 5000);
-        document.getElementById('volume').addEventListener('input', (e) => { audioEl.volume = e.target.value / 100; });
+        document.getElementById('volume').addEventListener('input', (e) => { setVolume(Number(e.target.value)); });
 
         // Auth (front-end only: no server account yet; password is never stored)
         let authMode = 'login';
