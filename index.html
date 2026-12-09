@@ -246,6 +246,7 @@
         }
         function setVolume(pct) {
             audioEl.volume = pct / 100;
+            spotEl.volume = pct / 100;
             document.getElementById('volume').value = pct;
             document.getElementById('vol-icon').className = "fa-solid " + (pct === 0 ? "fa-volume-xmark" : "fa-volume-high") + " text-yellow-400";
             setPlayIcon(isPlaying);
@@ -352,6 +353,7 @@
             if (isPlaying) { setVolume(audioEl.volume === 0 ? 100 : 0); return; }
             isPlaying = true;
             setVolume(100);
+            unlockSpot();
             await refreshPlaylist();
             // Live stream: the listener joins where the admin's broadcast is right now; only the admin starts it.
             if (!tuneIn()) {
@@ -405,6 +407,12 @@
         }
         function liveNow() { tuneIn(); }
         // PAD spots: the admin presses a pad, every playing listener hears the spot over the running show.
+        const spotEl = new Audio();
+        const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+        function unlockSpot() { // call inside a click
+            spotEl.src = SILENCE;
+            spotEl.play().then(() => spotEl.pause()).catch(() => {});
+        }
         let seenPadSeq = null;
         function checkPad() {
             const ev = playlist.padEvent;
@@ -415,9 +423,11 @@
             const pad = ev && playlist.pads && playlist.pads[ev.n];
             if (!pad || !isPlaying) return;
             if ((Date.now() + clockSkew - ev.at) / 1000 > 8) return; // stale
-            const a = new Audio(pad.audioUrl);
-            a.volume = audioEl.volume;
-            a.play().catch(() => {});
+            // Reuse the element unlocked by the Play click: browsers (iOS, Safari, Chrome) block new Audio().play() outside a click.
+            spotEl.pause();
+            spotEl.src = pad.audioUrl;
+            spotEl.volume = audioEl.volume;
+            spotEl.play().catch((e) => console.warn('Spot blocked:', e));
         }
         function playerNext() { if (isPlaying) advance(); }
         function playerPrev() {
