@@ -129,7 +129,7 @@
                             <input type="range" min="0" max="100" value="80" class="w-20 md:w-28 accent-yellow-400 cursor-pointer">
                         </div>
                         <div class="flex items-center gap-1.5 text-yellow-400 font-semibold bg-blue-950/80 px-2.5 py-1 rounded-lg border border-blue-800/50">
-                            <i class="fa-solid fa-users"></i> <span>895 ap koute</span>
+                            <i class="fa-solid fa-users"></i> <span><span id="listeners-count">11,000</span> ap koute</span>
                         </div>
                     </div>
                 </div>
@@ -171,29 +171,12 @@
                     <i class="fa-solid fa-comments text-yellow-400"></i> Chat an Dirèk
                 </h3>
                 <span class="text-xs text-slate-300 flex items-center gap-1.5 bg-blue-950/60 px-2 py-0.5 rounded-full border border-blue-800/40">
-                    <span class="w-2 h-2 rounded-full bg-yellow-400 inline-block animate-pulse"></span> 1,256 konekte
+                    <span class="w-2 h-2 rounded-full bg-yellow-400 inline-block animate-pulse"></span> <span id="online-count">11,000</span> konekte
                 </span>
             </div>
 
             <!-- Messages List -->
-            <div id="chat-messages" class="flex-1 overflow-y-auto space-y-3 pr-1 text-sm custom-scrollbar">
-                <div class="flex flex-col">
-                    <span class="text-xs text-yellow-400 font-bold">Jean Pierre</span>
-                    <p class="text-white bg-slate-900/90 p-2.5 rounded-xl mt-1 border border-blue-950 shadow-sm">Mizik sa a fre anpil men zanmi!</p>
-                </div>
-                <div class="flex flex-col">
-                    <span class="text-xs text-blue-400 font-bold">Neris Louise</span>
-                    <p class="text-white bg-slate-900/90 p-2.5 rounded-xl mt-1 border border-blue-950 shadow-sm">Salitasyon soti depi Delmas 32! 📻🔥</p>
-                </div>
-                <div class="flex flex-col">
-                    <span class="text-xs text-yellow-400 font-bold">Marie L.</span>
-                    <p class="text-white bg-slate-900/90 p-2.5 rounded-xl mt-1 border border-blue-950 shadow-sm">Koute nou depi nan arivaj la.</p>
-                </div>
-                <div class="flex flex-col">
-                    <span class="text-xs text-blue-300 font-bold">User88</span>
-                    <p class="text-white bg-slate-900/90 p-2.5 rounded-xl mt-1 border border-blue-950 shadow-sm">Mwen pap rate yon emisyon la ankò.</p>
-                </div>
-            </div>
+            <div id="chat-messages" class="flex-1 overflow-y-auto space-y-3 pr-1 text-sm custom-scrollbar"></div>
 
             <!-- Chat Input Box -->
             <div class="pt-3 border-t border-blue-900/40 mt-3 flex gap-2">
@@ -237,19 +220,91 @@
             }
         }
 
-        // Send Live Chat Message
+        // Live chat rendering
+        const NAME_COLORS = ['text-yellow-400','text-blue-400','text-yellow-300','text-blue-300','text-emerald-400','text-pink-400','text-orange-400','text-cyan-400'];
+        const MAX_MESSAGES = 80;
+
+        function addMessage(name, text, color) {
+            const chatMessages = document.getElementById('chat-messages');
+            const nearBottom = chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight < 80;
+            const div = document.createElement('div');
+            div.className = "flex flex-col";
+            div.innerHTML = `<span class="text-xs ${color} font-bold">${escapeHTML(name)}</span><p class="text-white bg-slate-900/90 p-2.5 rounded-xl mt-1 border border-blue-950 shadow-sm">${escapeHTML(text)}</p>`;
+            chatMessages.appendChild(div);
+            while (chatMessages.children.length > MAX_MESSAGES) chatMessages.removeChild(chatMessages.firstChild);
+            if (nearBottom) chatMessages.scrollTop = chatMessages.scrollHeight;
+        }
+
         function sendMessage() {
             const input = document.getElementById('chat-input');
-            const chatMessages = document.getElementById('chat-messages');
             if (input.value.trim() !== '') {
-                const div = document.createElement('div');
-                div.className = "flex flex-col";
-                div.innerHTML = `<span class="text-xs text-yellow-300 font-bold">Ou menm</span><p class="text-white bg-slate-900/90 p-2.5 rounded-xl mt-1 border border-blue-950 shadow-sm">${escapeHTML(input.value)}</p>`;
-                chatMessages.appendChild(div);
+                addMessage('Ou menm', input.value, 'text-yellow-300');
                 input.value = '';
-                chatMessages.scrollTop = chatMessages.scrollHeight;
+                const box = document.getElementById('chat-messages');
+                box.scrollTop = box.scrollHeight;
             }
         }
+        document.getElementById('chat-input').addEventListener('keydown', e => { if (e.key === 'Enter') sendMessage(); });
+
+        // Simulated audience (demo): random names + multilingual comments
+        const FIRST = ['Jean','Marie','Neris','Wilson','Fabiola','Stevenson','Carline','Junior','Rose','Mackenson','Sophia','Carlos','Ana','Lucas','Maria','Diego','Pierre','Camille','Lucie','Sophie','Mohamed','Aisha','Fatou','Kwame','John','Emily','Mike','Sarah','Kevin','Jessica','Yuki','Hiro','Min','Ji-woo','Ivan','Olga','Luca','Giulia','Hans','Anna','Raj','Priya','Chen','Mei'];
+        const LAST = ['Pierre','Louis','Jean','Joseph','Baptiste','Charles','Michel','Saint-Fleur','Dumas','Silva','Santos','Garcia','Lopez','Martin','Dubois','Smith','Brown','Johnson','Kim','Tanaka','Ali','Diallo','Rossi','Muller','Singh','Wang'];
+        const HANDLES = ['_official','509','_ayiti','_vibes','xx','_music','TV','_fan','_lakay','_yo','HT','_king','_queen'];
+
+        function randomName() {
+            const f = pick(FIRST), l = pick(LAST), r = Math.random();
+            if (r < 0.30) return f + ' ' + l;
+            if (r < 0.50) return f + ' ' + l[0] + '.';
+            if (r < 0.70) return f.toLowerCase() + pick(HANDLES);
+            if (r < 0.85) return f + l + Math.floor(Math.random() * 99);
+            return 'User' + Math.floor(Math.random() * 9999);
+        }
+
+        const COMMENTS = [
+            // Kreyòl
+            'Mizik sa a fre anpil!', 'Salitasyon soti Delmas 32! 📻🔥', 'Radio Envox pi bon radyo a!', 'Mwen la depi maten, pa vle kite!', 'Voye yon bonjou pou fanmi m Okap 🇭🇹', 'Pase konpa a ankò souple!', 'Nou la! Ayiti pou tout tan 🇭🇹❤️', 'DJ la ap boule jodi a 🔥🔥', 'Koute m depi Miami!', 'Bravo pou emisyon an!', 'Moun yo ap swiv nan Boston tou!', 'Sa se vre mizik!',
+            // Français
+            'Bonjour depuis Paris ! 🇫🇷', 'Cette chanson est incroyable !', 'Merci pour la musique, continuez !', 'Salut à tout le monde de Montréal 🇨🇦', 'Quelle ambiance ce soir 🔥', 'Je vous écoute depuis Port-au-Prince ❤️', 'Super émission !',
+            // English
+            'Hello from New York! 🗽', 'This song is fire 🔥🔥🔥', 'Love this station, been listening all day', 'Who else is listening from Florida?', 'Turn it up!! 🎶', 'Greetings from London 🇬🇧', 'Best radio ever ❤️', 'Shoutout to the DJ!',
+            // Español
+            'Saludos desde México 🇲🇽', '¡Qué buena música!', 'Me encanta esta radio ❤️', 'Hola desde República Dominicana 🇩🇴', '¡Pon otra canción así!', 'Desde Madrid escuchando 🇪🇸',
+            // Português
+            'Olá do Brasil! 🇧🇷', 'Que música linda!', 'Amo essa rádio ❤️', 'Saudações de Lisboa 🇵🇹',
+            // Italiano / Deutsch
+            'Ciao dall’Italia! 🇮🇹', 'Che bella canzone!', 'Hallo aus Berlin! 🇩🇪', 'Tolle Musik, danke!',
+            // العربية
+            'مرحبا من المغرب 🇲🇦', 'أغنية رائعة!', 'تحية من القاهرة 🇪🇬',
+            // 日本語 / 한국어 / 中文
+            'こんにちは、日本から聴いています！🇯🇵', '最高の音楽！', '안녕하세요! 한국에서 듣고 있어요 🇰🇷', '노래 너무 좋아요!', '大家好，来自中国！🇨🇳', '音乐太棒了！',
+            // हिन्दी / Русский / Türkçe / Kiswahili
+            'नमस्ते भारत से! 🇮🇳', 'बहुत बढ़िया गाना!', 'Привет из Москвы! 🇷🇺', 'Отличная музыка!', 'Türkiye’den selamlar! 🇹🇷', 'Salamu kutoka Kenya! 🇰🇪',
+            // Emojis
+            '🔥🔥🔥', '❤️❤️❤️', '🎶🎶🎶', '👏👏👏', '😍😍', '🙌🙌🙌', '📻❤️'
+        ];
+
+        function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+        function scheduleFakeMessage() {
+            addMessage(randomName(), pick(COMMENTS), pick(NAME_COLORS));
+            setTimeout(scheduleFakeMessage, 350 + Math.random() * 1400);
+        }
+        // Seed the chat, then keep it flowing
+        for (let i = 0; i < 12; i++) addMessage(randomName(), pick(COMMENTS), pick(NAME_COLORS));
+        document.getElementById('chat-messages').scrollTop = 1e9;
+        setTimeout(scheduleFakeMessage, 800);
+
+        // Simulated listeners around 11k
+        let audience = 11000;
+        function updateAudience() {
+            audience += Math.round((Math.random() - 0.5) * 60);
+            audience = Math.max(10600, Math.min(11400, audience));
+            const n = audience.toLocaleString('en-US');
+            document.getElementById('listeners-count').textContent = n;
+            document.getElementById('online-count').textContent = n;
+        }
+        updateAudience();
+        setInterval(updateAudience, 2000);
 
         // HTML Sanitizer Helper
         function escapeHTML(str) {
