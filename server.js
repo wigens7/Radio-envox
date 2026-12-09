@@ -1,17 +1,306 @@
 const express = require("express");
+const crypto = require("crypto");
+const fs = require("fs");
 const path = require("path");
+const {
+  S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand,
+} = require("@aws-sdk/client-s3");
+const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 
 const app = express();
+app.set("trust proxy", 1);
 const PORT = process.env.PORT || 3000;
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+const SESSION_SECRET = process.env.SESSION_SECRET || ADMIN_PASSWORD;
+const SLOTS = 24;
+const SESSION_MS = 12 * 60 * 60 * 1000;
+const MAX_AUDIO = 300 * 1024 * 1024;
+const MAX_COVER = 5 * 1024 * 1024;
 
-// Sèvi fichye frontend yo ki nan menm folder ak server.js.
-app.use(express.static(__dirname));
+// ---------- storage: Cloudflare R2 when configured, local disk otherwise ----------
+const R2 = {
+  endpoint: process.env.R2_ENDPOINT,
+  key: process.env.R2_ACCESS_KEY_ID,
+  secret: process.env.R2_SECRET_ACCESS_KEY,
+  bucket: process.env.R2_BUCKET_NAME,
+  region: process.env.R2_REGION || "auto",
+  publicUrl: (process.env.R2_PUBLIC_URL || "").replace(/\/+$/, ""),
+};
+const useR2 = !!(R2.endpoint && R2.key && R2.secret && R2.bucket && R2.publicUrl);
+const s3 = useR2
+  ? new S3Client({
+      region: R2.region,
+      endpoint: R2.endpoint,
+      forcePathStyle: true,
+      credentials: { accessKeyId: R2.key, secretAccessKey: R2.secret },
+    })
+  : null;
 
-// Paj prensipal la.
-app.get("/", (req, res) => {
-  res.sendFile(path.join(__dirname, "index.html"));
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
+const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
+if (!useR2) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+const KEY_RE = /^(audio|cover|sample)\/[a-f0-9]{24}\.(mp3|jpg|png|webp)$/;
+const localPath = (key) => path.join(UPLOAD_DIR, key.replace("/", "_"));
+
+const storage = {
+  url: (key) => (useR2 ? `${R2.publicUrl}/${key}` : `/media/${key.replace("/", "_")}`),
+  async presignPut(key, contentType, size) {
+    if (!useR2) return `/api/admin/local-upload/${key}`;
+    return getSignedUrl(
+      s3,
+      new PutObjectCommand({ Bucket: R2.bucket, Key: key, ContentType: contentType, ContentLength: size }),
+      { expiresIn: 3600, unhoistableHeaders: new Set(["content-length"]) }
+    );
+  },
+  async size(key) {
+    try {
+      if (!useR2) return fs.statSync(localPath(key)).size;
+      return (await s3.send(new HeadObjectCommand({ Bucket: R2.bucket, Key: key }))).ContentLength;
+    } catch {
+      return null;
+    }
+  },
+  async remove(key) {
+    if (!key) return;
+    try {
+      if (!useR2) fs.unlinkSync(localPath(key));
+      else await s3.send(new DeleteObjectCommand({ Bucket: R2.bucket, Key: key }));
+    } catch {}
+  },
+};
+
+// ---------- tiny JSON store (db.json lives in the same storage, so it survives deploys) ----------
+let dbCache = null;
+let writeChain = Promise.resolve();
+async function loadDb() {
+  if (dbCache) return dbCache;
+  let raw = null;
+  try {
+    if (useR2) {
+      const r = await s3.send(new GetObjectCommand({ Bucket: R2.bucket, Key: "db.json" }));
+      raw = await r.Body.transformToString();
+    } else {
+      raw = fs.readFileSync(path.join(DATA_DIR, "db.json"), "utf8");
+    }
+  } catch {}
+  try {
+    dbCache = raw ? JSON.parse(raw) : { shows: {}, samples: [] };
+  } catch {
+    dbCache = { shows: {}, samples: [] };
+  }
+  return dbCache;
+}
+function saveDb(db) {
+  const body = JSON.stringify(db, null, 2);
+  writeChain = writeChain.then(async () => {
+    if (useR2) {
+      await s3.send(new PutObjectCommand({ Bucket: R2.bucket, Key: "db.json", Body: body, ContentType: "application/json" }));
+    } else {
+      const f = path.join(DATA_DIR, "db.json");
+      fs.writeFileSync(f + ".tmp", body);
+      fs.renameSync(f + ".tmp", f);
+    }
+  });
+  return writeChain;
+}
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+// ---------- admin session (signed cookie) ----------
+const sha = (s) => crypto.createHash("sha256").update(String(s)).digest();
+const same = (a, b) => crypto.timingSafeEqual(sha(a), sha(b));
+const sign = (v) => crypto.createHmac("sha256", SESSION_SECRET).update(v).digest("hex");
+
+function parseCookies(req) {
+  const out = {};
+  (req.headers.cookie || "").split(";").forEach((p) => {
+    const i = p.indexOf("=");
+    if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim());
+  });
+  return out;
+}
+function isAdmin(req) {
+  if (!SESSION_SECRET) return false;
+  const [exp, sig] = (parseCookies(req).envox_admin || "").split(".");
+  if (!exp || !sig || Number(exp) < Date.now()) return false;
+  const good = sign(exp);
+  return sig.length === good.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(good));
+}
+function requireAdmin(req, res, next) {
+  if (isAdmin(req)) return next();
+  res.status(401).json({ error: "Ou pa konekte." });
+}
+
+// brute-force guard: 5 failed attempts per IP per 15 min
+const fails = new Map();
+const tooManyFails = (ip) => { const f = fails.get(ip); return f && f.until > Date.now() && f.n >= 5; };
+function noteFail(ip) {
+  const f = fails.get(ip);
+  if (!f || f.until < Date.now()) fails.set(ip, { n: 1, until: Date.now() + 15 * 60 * 1000 });
+  else f.n++;
+}
+
+// ---------- API ----------
+const withUrls = (s) => ({ ...s, audioUrl: s.audio ? storage.url(s.audio) : null, coverUrl: s.cover ? storage.url(s.cover) : null });
+
+app.get("/api/shows", wrap(async (req, res) => {
+  const db = await loadDb();
+  const shows = [];
+  for (let i = 0; i < SLOTS; i++) shows.push(db.shows[i] ? { slot: i, ...withUrls(db.shows[i]) } : { slot: i, empty: true });
+  res.json({ shows });
+}));
+
+app.get("/api/admin/me", (req, res) =>
+  res.json({ admin: isAdmin(req), configured: !!ADMIN_PASSWORD, emailRequired: !!ADMIN_EMAIL, storage: useR2 ? "r2" : "local" }));
+
+app.post("/api/admin/login", express.json(), (req, res) => {
+  if (!ADMIN_PASSWORD) return res.status(503).json({ error: "ADMIN_PASSWORD pa defini sou sèvè a." });
+  if (tooManyFails(req.ip)) return res.status(429).json({ error: "Twòp esè. Eseye ankò nan 15 minit." });
+  const body = req.body || {};
+  const emailOk = !ADMIN_EMAIL || same(String(body.email || "").trim().toLowerCase(), ADMIN_EMAIL);
+  const passOk = same(body.password || "", ADMIN_PASSWORD);
+  if (!(emailOk && passOk)) {
+    noteFail(req.ip);
+    return res.status(401).json({ error: ADMIN_EMAIL ? "Imèl oswa modpas la pa bon." : "Modpas la pa bon." });
+  }
+  fails.delete(req.ip);
+  const exp = String(Date.now() + SESSION_MS);
+  const secure = req.protocol === "https" ? "; Secure" : "";
+  res.setHeader("Set-Cookie", `envox_admin=${exp}.${sign(exp)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}${secure}`);
+  res.json({ ok: true });
+});
+
+app.post("/api/admin/logout", (req, res) => {
+  res.setHeader("Set-Cookie", "envox_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+  res.json({ ok: true });
+});
+
+// Step 1 of an upload: the server picks the key and returns where to PUT the file.
+const KINDS = {
+  audio: { types: { "audio/mpeg": "mp3", "audio/mp3": "mp3" }, max: MAX_AUDIO, prefix: "audio" },
+  sample: { types: { "audio/mpeg": "mp3", "audio/mp3": "mp3" }, max: MAX_AUDIO, prefix: "sample" },
+  cover: { types: { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }, max: MAX_COVER, prefix: "cover" },
+};
+app.post("/api/admin/upload-url", requireAdmin, express.json(), wrap(async (req, res) => {
+  const { kind, contentType, size } = req.body || {};
+  const k = KINDS[kind];
+  if (!k) return res.status(400).json({ error: "Tip fichye pa valid." });
+  const ext = k.types[contentType];
+  if (!ext) return res.status(400).json({ error: kind === "cover" ? "Cover a dwe yon imaj JPG, PNG oswa WEBP." : "Fichye audio a dwe yon MP3." });
+  if (!Number.isInteger(size) || size <= 0 || size > k.max) {
+    return res.status(400).json({ error: `Fichye a twò gwo (maks ${Math.round(k.max / 1048576)} MB).` });
+  }
+  const key = `${k.prefix}/${crypto.randomBytes(12).toString("hex")}.${ext}`;
+  res.json({ key, uploadUrl: await storage.presignPut(key, contentType, size) });
+}));
+
+// Local-disk fallback target for step 1 (used only when R2 is not configured).
+app.put("/api/admin/local-upload/:kind/:file", requireAdmin, (req, res, next) => {
+  const key = `${req.params.kind}/${req.params.file}`;
+  if (useR2 || !KEY_RE.test(key)) return res.status(400).json({ error: "Kle pa valid." });
+  const max = key.startsWith("cover/") ? MAX_COVER : MAX_AUDIO;
+  let n = 0;
+  const out = fs.createWriteStream(localPath(key));
+  req.on("data", (c) => { n += c.length; if (n > max) { req.destroy(); out.destroy(); fs.unlink(localPath(key), () => {}); } });
+  req.pipe(out);
+  out.on("finish", () => res.json({ ok: true }));
+  out.on("error", next);
+});
+
+async function checkKey(key, kind) {
+  if (!KEY_RE.test(key || "") || !key.startsWith(KINDS[kind].prefix + "/")) return "Kle fichye a pa valid.";
+  if ((await storage.size(key)) === null) return "Fichye a pa jwenn nan estokaj la. Voye l ankò.";
+  return null;
+}
+
+app.put("/api/admin/shows/:slot", requireAdmin, express.json(), wrap(async (req, res) => {
+  const slot = Number(req.params.slot);
+  if (!Number.isInteger(slot) || slot < 0 || slot >= SLOTS) return res.status(400).json({ error: "Slot pa valid." });
+  const db = await loadDb();
+  const old = db.shows[slot];
+  const b = req.body || {};
+  const title = String(b.title || "").trim().slice(0, 100);
+  if (!title) return res.status(400).json({ error: "Tit emisyon an obligatwa." });
+  if (!old && !b.audioKey) return res.status(400).json({ error: "Ajoute yon fichye MP3." });
+  for (const [k, kind] of [[b.audioKey, "audio"], [b.coverKey, "cover"]]) {
+    if (k) { const e = await checkKey(k, kind); if (e) return res.status(400).json({ error: e }); }
+  }
+  const show = {
+    title,
+    host: String(b.host || "").trim().slice(0, 100),
+    audio: b.audioKey || old.audio,
+    audioName: b.audioKey ? String(b.audioName || "").slice(0, 200) : old.audioName,
+    durationSec: b.audioKey ? Number(b.durationSec) || 0 : old.durationSec,
+    cover: b.coverKey || (old && old.cover) || null,
+    updatedAt: new Date().toISOString(),
+  };
+  db.shows[slot] = show;
+  await saveDb(db);
+  if (old && b.audioKey) await storage.remove(old.audio);
+  if (old && b.coverKey) await storage.remove(old.cover);
+  res.json({ slot, ...withUrls(show) });
+}));
+
+app.delete("/api/admin/shows/:slot", requireAdmin, wrap(async (req, res) => {
+  const slot = Number(req.params.slot);
+  const db = await loadDb();
+  const old = db.shows[slot];
+  if (old) {
+    delete db.shows[slot];
+    await saveDb(db);
+    await storage.remove(old.audio);
+    await storage.remove(old.cover);
+  }
+  res.json({ ok: true });
+}));
+
+app.get("/api/admin/samples", requireAdmin, wrap(async (req, res) => {
+  res.json({ samples: (await loadDb()).samples.map((s) => ({ ...s, audioUrl: storage.url(s.audio) })) });
+}));
+
+app.post("/api/admin/samples", requireAdmin, express.json(), wrap(async (req, res) => {
+  const b = req.body || {};
+  const e = await checkKey(b.audioKey, "sample");
+  if (e) return res.status(400).json({ error: e });
+  const db = await loadDb();
+  const sample = {
+    id: crypto.randomBytes(6).toString("hex"),
+    name: String(b.name || "").trim().slice(0, 100) || String(b.audioName || "sample").replace(/\.mp3$/i, "").slice(0, 100),
+    audio: b.audioKey,
+    size: await storage.size(b.audioKey),
+    durationSec: Number(b.durationSec) || 0,
+    createdAt: new Date().toISOString(),
+  };
+  db.samples.unshift(sample);
+  await saveDb(db);
+  res.json({ ...sample, audioUrl: storage.url(sample.audio) });
+}));
+
+app.delete("/api/admin/samples/:id", requireAdmin, wrap(async (req, res) => {
+  const db = await loadDb();
+  const s = db.samples.find((x) => x.id === req.params.id);
+  if (s) {
+    db.samples = db.samples.filter((x) => x.id !== s.id);
+    await saveDb(db);
+    await storage.remove(s.audio);
+  }
+  res.json({ ok: true });
+}));
+
+// local-disk fallback: serve uploaded files (Range supported)
+if (!useR2) app.use("/media", express.static(UPLOAD_DIR, { index: false, dotfiles: "deny" }));
+
+// ---------- pages ----------
+app.get("/", (req, res) => res.sendFile(path.join(__dirname, "index.html")));
+app.get("/admin", (req, res) => res.sendFile(path.join(__dirname, "admin.html")));
+
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(err.status || 500).json({ error: err.message || "Erè sèvè." });
 });
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Radio Envox ap kouri sou pò ${PORT}`);
+  console.log(`Radio Envox ap kouri sou pò ${PORT} (estokaj: ${useR2 ? "Cloudflare R2" : "disk lokal"})`);
+  if (!ADMIN_PASSWORD) console.warn("ADMIN_PASSWORD pa defini: koneksyon admin dezaktive.");
 });
