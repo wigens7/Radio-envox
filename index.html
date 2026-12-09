@@ -337,6 +337,15 @@
         function advance() {
             refreshPlaylist();
             if (phase === 'show') {
+                // follow the server's plan, so the sample and the next show match what everybody else hears
+                const lv = playlist.live;
+                if (isPlaying && lv && lv.slot !== null && followedSeq !== null && lv.seq > followedSeq && tuneIn()) return; // server already moved on
+                if (isPlaying && lv && lv.slot !== null && lv.next && showBySlot(lv.next.slot)) {
+                    plannedSample = lv.next.sampleId ? playlist.samples.find(x => x.id === lv.next.sampleId) || null : null;
+                    pendingSlot = lv.next.slot; followedSeq = lv.seq + 1;
+                    if (plannedSample) return playSample();
+                    return playShow(showBySlot(lv.next.slot));
+                }
                 if (playSample()) return;
                 return playShow(showFrom(currentSlot, true) || showBySlot(currentSlot));
             }
@@ -391,6 +400,7 @@
             }
         }
         // The admin decides what is live. Each admin click bumps live.seq: playing listeners hear a sample, then that show.
+        let followedSeq = null; // live.seq this player already moved to by itself
         let seenLiveSeq = null; // null until the first playlist fetch
         function checkLive() {
             const live = playlist.live;
@@ -398,6 +408,7 @@
             if (seenLiveSeq === null) { seenLiveSeq = seq; return; }
             if (seq === seenLiveSeq) return;
             seenLiveSeq = seq;
+            if (seq === followedSeq) return; // already playing it
             if (live && live.slot !== null && isPlaying) liveNow();
         }
         // Seek once the new source knows its length.
@@ -411,7 +422,7 @@
             const live = playlist.live;
             const show = live && live.slot !== null ? showBySlot(live.slot) : null;
             if (!show) return false;
-            errorStreak = 0;
+            errorStreak = 0; followedSeq = live.seq;
             const elapsed = Math.max(0, (Date.now() + clockSkew - live.at) / 1000);
             const sample = playlist.samples.find(x => x.id === live.sampleId);
             const sd = sample ? (sample.durationSec || 0) : 0;
