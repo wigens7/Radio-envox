@@ -227,7 +227,10 @@
         // With a single show (or no other show available) the same show replays after the sample.
         const audioEl = new Audio();
         audioEl.preload = 'auto';
-        audioEl.volume = 0.8;
+        let userVol = 0.8;           // the listener's volume
+        let fade = 1;                // 1 -> 0 over the last seconds of a track
+        const applyVol = () => { audioEl.volume = Math.max(0, Math.min(1, userVol * fade)); };
+        applyVol();
         let isPlaying = false;
         let playlist = { shows: [], samples: [], currentSlot: 0 };
         let phase = 'show';          // 'show' | 'sample'
@@ -240,13 +243,14 @@
         const DEFAULT_COVER = document.getElementById('cover-img').src;
 
         function setPlayIcon(playing) {
-            const vol = audioEl.volume;
+            const vol = userVol;
             document.getElementById('play-icon').className = !playing ? "fa-solid fa-play text-xl ml-0.5"
                 : (vol === 0 ? "fa-solid fa-volume-xmark text-xl" : "fa-solid fa-volume-high text-xl");
         }
         function setVolume(pct) {
-            audioEl.volume = pct / 100;
-            spotEl.volume = pct / 100;
+            userVol = pct / 100;
+            applyVol();
+            spotEl.volume = userVol;
             document.getElementById('volume').value = pct;
             document.getElementById('vol-icon').className = "fa-solid " + (pct === 0 ? "fa-volume-xmark" : "fa-volume-high") + " text-yellow-400";
             setPlayIcon(isPlaying);
@@ -305,25 +309,32 @@
             currentSlot = show.slot;
             showNowPlaying('Kounye a la a', show.title, show.host || 'Radio Envox', show.coverUrl);
             renderSchedule();
+            fade = 1; applyVol();
             audioEl.src = show.audioUrl;
             audioEl.play().catch(onPlayError);
         }
-        function playSample() {
+        let plannedSample = null;
+        function pickSample() {
             const list = playlist.samples;
-            if (!list.length) return false;
-            let pool = list.length > 1 ? list.filter(s => s.id !== lastSampleId) : list;
-            const s = pool[Math.floor(Math.random() * pool.length)];
+            if (!list.length) return null;
+            const pool = list.length > 1 ? list.filter(s => s.id !== lastSampleId) : list;
+            return pool[Math.floor(Math.random() * pool.length)];
+        }
+        function playSample() {
+            const s = (plannedSample && playlist.samples.find(x => x.id === plannedSample.id)) || pickSample();
+            plannedSample = null;
+            if (!s) return false;
             lastSampleId = s.id;
             phase = 'sample';
             showNowPlaying('Sample', s.name, 'Radio Envox', null);
+            fade = 1; applyVol();
             audioEl.src = s.audioUrl;
             audioEl.play().catch(onPlayError);
             return true;
         }
-        async function advance() {
-            const before = phase, beforeSlot = pendingSlot;
-            await refreshPlaylist();
-            if (phase !== before || pendingSlot !== beforeSlot) return; // a live change from the admin took over
+        // The next track starts the moment this one ends: no network wait (playlist refreshes in the background).
+        function advance() {
+            refreshPlaylist();
             if (phase === 'show') {
                 if (playSample()) return;
                 return playShow(showFrom(currentSlot, true) || showBySlot(currentSlot));
@@ -333,6 +344,22 @@
             // after a sample: next available show, else replay the previous one
             playShow(showFrom(currentSlot, true) || showBySlot(currentSlot));
         }
+        // Fade out the last seconds of every track, and warm the browser cache with whatever plays next.
+        let warmedFor = null;
+        function warm(url) { if (!url) return; const w = new Audio(); w.preload = 'auto'; w.src = url; }
+        setInterval(() => {
+            const d = audioEl.duration;
+            if (!isPlaying || !isFinite(d) || d <= 0) return;
+            const rem = d - audioEl.currentTime;
+            const F = Math.min(3, d / 3);
+            fade = rem < F ? Math.max(0, rem / F) : 1;
+            applyVol();
+            if (rem < 10 && warmedFor !== audioEl.currentSrc) {
+                warmedFor = audioEl.currentSrc;
+                if (phase === 'show') { plannedSample = pickSample(); warm(plannedSample && plannedSample.audioUrl); }
+                else { const nx = (pendingSlot !== null && showBySlot(pendingSlot)) || showFrom(currentSlot, true) || showBySlot(currentSlot); warm(nx && nx.audioUrl); }
+            }
+        }, 100);
         function onPlayError() {
             errorStreak++;
             if (errorStreak > 4) { stopPlayer(); return; }
@@ -345,12 +372,13 @@
             setPlayIcon(false);
         }
         audioEl.addEventListener('ended', () => { errorStreak = 0; advance(); });
+        audioEl.addEventListener('loadstart', () => { fade = 1; applyVol(); });
         audioEl.addEventListener('error', () => { if (isPlaying && audioEl.src) onPlayError(); });
         audioEl.addEventListener('playing', () => { errorStreak = 0; });
 
         async function togglePlay() {
             // Live stream: the button never pauses. While playing it toggles volume 0% <-> 100%.
-            if (isPlaying) { setVolume(audioEl.volume === 0 ? 100 : 0); return; }
+            if (isPlaying) { setVolume(userVol === 0 ? 100 : 0); return; }
             isPlaying = true;
             setVolume(100);
             unlockSpot();
@@ -426,7 +454,7 @@
             // Reuse the element unlocked by the Play click: browsers (iOS, Safari, Chrome) block new Audio().play() outside a click.
             spotEl.pause();
             spotEl.src = pad.audioUrl;
-            spotEl.volume = audioEl.volume;
+            spotEl.volume = userVol;
             spotEl.play().catch((e) => console.warn('Spot blocked:', e));
         }
         function playerNext() { if (isPlaying) advance(); }
