@@ -474,7 +474,7 @@
                     for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
                     const src = audioCtx.createBufferSource(); src.buffer = buf; src.connect(audioCtx.destination);
                     const now = audioCtx.currentTime;
-                    if (voiceNext < now + 0.05 || voiceNext > now + 1.5) voiceNext = now + 0.2; // jitter buffer, and resync after a stall
+                    if (voiceNext < now + 0.02 || voiceNext > now + 0.8) voiceNext = now + 0.1; // jitter buffer, and resync after a stall
                     src.start(voiceNext); voiceNext += buf.duration;
                 };
                 ws.onclose = () => { voiceUI(false); if (voiceWs === ws) { voiceWs = null; if (isPlaying) setTimeout(voiceConnect, 3000); } };

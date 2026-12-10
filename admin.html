@@ -373,57 +373,79 @@ async function firePad(i) {
 }
 
 // ---- Microphone: stream the host's voice to every listener ----
-const mic = { on: false, ws: null, stream: null, ctx: null, proc: null };
+const mic = { on: false, ready: false, ws: null, stream: null, ctx: null, proc: null, listeners: null };
+function micMsg() {
+    if (mic.on) return 'Piblik la tande w' + (mic.listeners === null ? '' : ' (' + mic.listeners + ' koutè konekte)') + '. Peze ankò pou w sispann.';
+    return 'Peze pou w pale sou mizik la' + (mic.ready && mic.listeners !== null ? ' (' + mic.listeners + ' koutè konekte)' : '');
+}
 function micUI(on, msg) {
     $('mic-btn').className = 'w-11 h-11 shrink-0 rounded-full flex items-center justify-center transition ' + (on ? 'bg-red-600 animate-pulse' : 'bg-slate-700');
     $('mic-label').textContent = on ? 'AN DIRÈK - ou ap pale' : 'Mikwofòn';
-    $('mic-title').textContent = msg || (on ? 'Piblik la tande w. Peze ankò pou w sispann.' : 'Peze pou w pale sou mizik la');
+    $('mic-title').textContent = msg || micMsg();
     if (!on) $('mic-level').style.width = '0';
 }
-function micStop() {
-    mic.on = false;
-    try { if (mic.ws && mic.ws.readyState === 1) mic.ws.send(JSON.stringify({ type: 'stop' })); mic.ws && mic.ws.close(); } catch (e) {}
+// Close everything (page unload or connection lost).
+function micClose() {
+    mic.on = mic.ready = false;
+    try { mic.ws && mic.ws.close(); } catch (e) {}
     try { mic.proc && (mic.proc.onaudioprocess = null, mic.proc.disconnect()); mic.ctx && mic.ctx.close(); } catch (e) {}
     if (mic.stream) mic.stream.getTracks().forEach(t => t.stop());
-    mic.ws = mic.stream = mic.ctx = mic.proc = null;
+    mic.ws = mic.stream = mic.ctx = mic.proc = null; mic.listeners = null;
+}
+// The microphone, the socket and the audio graph stay open after the first press, so later presses are instant.
+function micOff() {
+    mic.on = false;
+    try { if (mic.ws && mic.ws.readyState === 1) mic.ws.send(JSON.stringify({ type: 'stop' })); } catch (e) {}
     micUI(false);
 }
-async function micStart() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return micUI(false, 'Navigatè sa a pa sipòte mikwofòn (mande HTTPS).');
+async function micOpen() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { micUI(false, 'Navigatè sa a pa sipòte mikwofòn (mande HTTPS).'); return false; }
     try {
-        mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-    } catch (e) { return micUI(false, 'Mikwofòn bloke. Otorize l nan navigatè a.'); }
+        // no noise suppression: it clips the first syllables of speech
+        mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true, channelCount: 1, latency: 0 } });
+    } catch (e) { micUI(false, 'Mikwofòn bloke. Otorize l nan navigatè a.'); return false; }
     const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/voice?role=admin');
     ws.binaryType = 'arraybuffer';
     try { await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(); }); }
-    catch (e) { mic.stream.getTracks().forEach(t => t.stop()); mic.stream = null; return micUI(false, 'Pa gen koneksyon ak sèvè a.'); }
-    mic.ws = ws; mic.on = true;
-    ws.onclose = () => { if (mic.ws === ws) micStop(); };
+    catch (e) { mic.stream.getTracks().forEach(t => t.stop()); mic.stream = null; micUI(false, 'Pa gen koneksyon ak sèvè a.'); return false; }
+    mic.ws = ws;
+    ws.onmessage = (e) => { try { const m = JSON.parse(e.data); if (m.type === 'listeners') { mic.listeners = m.n; if (mic.ready) $('mic-title').textContent = micMsg(); } } catch (x) {} };
+    ws.onclose = () => { if (mic.ws === ws) { micClose(); micUI(false, 'Koneksyon an tonbe. Peze ankò.'); } };
     const AC = window.AudioContext || window.webkitAudioContext;
-    mic.ctx = new AC();
+    mic.ctx = new AC({ latencyHint: 'interactive' });
+    await mic.ctx.resume();
     const ratio = mic.ctx.sampleRate / 16000;
     const src = mic.ctx.createMediaStreamSource(mic.stream);
-    mic.proc = mic.ctx.createScriptProcessor(2048, 1, 1);
+    mic.proc = mic.ctx.createScriptProcessor(1024, 1, 1);
     const mute = mic.ctx.createGain(); mute.gain.value = 0; // the processor only runs while connected to the output
     src.connect(mic.proc); mic.proc.connect(mute); mute.connect(mic.ctx.destination);
+    const GAIN = 2.5; // more sensitive: quiet voices still come through
     mic.proc.onaudioprocess = (e) => {
+        if (!mic.on) return;
         const inp = e.inputBuffer.getChannelData(0), n = Math.floor(inp.length / ratio), out = new Int16Array(n);
         let peak = 0;
         for (let i = 0; i < n; i++) {
             const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.floor((i + 1) * ratio));
             let sum = 0; for (let j = a; j < b && j < inp.length; j++) sum += inp[j];
-            const v = Math.max(-1, Math.min(1, sum / (b - a)));
+            const v = Math.max(-1, Math.min(1, Math.tanh(GAIN * sum / (b - a)))); // soft clip, never harsh distortion
             peak = Math.max(peak, Math.abs(v));
             out[i] = v < 0 ? v * 32768 : v * 32767;
         }
-        $('mic-level').style.width = Math.min(100, Math.round(peak * 140)) + '%';
-        if (ws.readyState === 1 && ws.bufferedAmount < 200000) ws.send(out.buffer);
+        $('mic-level').style.width = Math.min(100, Math.round(peak * 100)) + '%';
+        if (ws.readyState === 1 && ws.bufferedAmount < 100000) ws.send(out.buffer);
     };
-    ws.send(JSON.stringify({ type: 'start' }));
+    mic.ready = true;
+    return true;
+}
+async function micToggle() {
+    if (mic.on) return micOff();
+    if (!mic.ready) { micUI(false, 'Ap louvri mikwofòn nan...'); if (!(await micOpen())) return; }
+    mic.on = true;
+    mic.ws.send(JSON.stringify({ type: 'start' }));
     micUI(true);
 }
-$('mic-btn').addEventListener('click', () => mic.on ? micStop() : micStart());
-window.addEventListener('beforeunload', () => { if (mic.on) micStop(); });
+$('mic-btn').addEventListener('click', micToggle);
+window.addEventListener('beforeunload', micClose);
 
 // ---- Admin live monitor (same timeline as the public player) ----
 const mon = { el: new Audio(), on: false, vol: 1, pl: { shows: [], samples: [], pads: [] }, skew: 0, seenLive: null, seenPad: null, pendingSlot: null };
