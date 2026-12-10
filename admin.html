@@ -62,7 +62,7 @@
             <div class="flex items-center gap-3">
                 <button id="dj-btn" class="w-11 h-11 shrink-0 rounded-full bg-slate-700 text-white flex items-center justify-center transition"><i class="fa-solid fa-compact-disc"></i></button>
                 <div class="min-w-0 flex-1">
-                    <p id="dj-label" class="text-[11px] uppercase tracking-wider text-yellow-400 font-bold">VirtualDJ on air</p>
+                    <p id="dj-label" class="text-[11px] uppercase tracking-wider text-yellow-400 font-bold">VirtualDJ pa kab (avanse)</p>
                     <p id="dj-title" class="text-sm font-bold truncate">Chwazi antre odyo a (CABLE Output), epi peze</p>
                     <div class="h-1 mt-1 rounded bg-slate-800 overflow-hidden"><div id="dj-level" class="h-full bg-yellow-400" style="width:0"></div></div>
                 </div>
@@ -78,8 +78,8 @@
         <div class="bg-cardBg border border-blue-900/40 rounded-2xl p-3 mb-3 flex items-center gap-3">
             <button id="mic-btn" class="w-11 h-11 shrink-0 rounded-full bg-slate-700 text-white flex items-center justify-center transition"><i id="mic-icon" class="fa-solid fa-microphone"></i></button>
             <div class="min-w-0 flex-1">
-                <p id="mic-label" class="text-[11px] uppercase tracking-wider text-yellow-400 font-bold">Mikwofòn</p>
-                <p id="mic-title" class="text-sm font-bold truncate">Peze pou w pale sou mizik la</p>
+                <p id="mic-label" class="text-[11px] uppercase tracking-wider text-yellow-400 font-bold">VDJ live</p>
+                <p id="mic-title" class="text-sm font-bold truncate">Peze pou voye VDJ live (mizik la tonbe a 0%)</p>
                 <div class="h-1 mt-1 rounded bg-slate-800 overflow-hidden"><div id="mic-level" class="h-full bg-red-500" style="width:0"></div></div>
             </div>
         </div>
@@ -486,12 +486,12 @@ if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) djDevices
 // ---- Microphone: stream the host's voice to every listener ----
 const mic = { on: false, ready: false, ws: null, stream: null, ctx: null, proc: null, listeners: null };
 function micMsg() {
-    if (mic.on) return 'Piblik la tande w' + (mic.listeners === null ? '' : ' (' + mic.listeners + ' koutè konekte)') + '. Peze ankò pou w sispann.';
-    return 'Peze pou w pale sou mizik la' + (mic.ready && mic.listeners !== null ? ' (' + mic.listeners + ' koutè konekte)' : '');
+    if (mic.on) return 'Piblik la tande VDJ live' + (mic.listeners === null ? '' : ' (' + mic.listeners + ' koutè konekte)') + '. Peze ankò pou w sispann.';
+    return 'Peze pou voye VDJ live (mizik la tonbe a 0%)' + (mic.ready && mic.listeners !== null ? ' (' + mic.listeners + ' koutè konekte)' : '');
 }
 function micUI(on, msg) {
     $('mic-btn').className = 'w-11 h-11 shrink-0 rounded-full flex items-center justify-center transition ' + (on ? 'bg-red-600 animate-pulse' : 'bg-slate-700');
-    $('mic-label').textContent = on ? 'AN DIRÈK - ou ap pale' : 'Mikwofòn';
+    $('mic-label').textContent = on ? 'VDJ LIVE AN DIRÈK' : 'VDJ live';
     $('mic-title').textContent = msg || micMsg();
     if (!on) $('mic-level').style.width = '0';
 }
@@ -510,11 +510,11 @@ function micOff() {
     micUI(false);
 }
 async function micOpen() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { micUI(false, 'Navigatè sa a pa sipòte mikwofòn (mande HTTPS).'); return false; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { micUI(false, 'Navigatè sa a pa sipòte VDJ live (mande HTTPS).'); return false; }
     try {
         // no noise suppression: it clips the first syllables of speech
         mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true, channelCount: 1, latency: 0 } });
-    } catch (e) { micUI(false, 'Mikwofòn bloke. Otorize l nan navigatè a.'); return false; }
+    } catch (e) { micUI(false, 'Antre odyo a bloke. Otorize l nan navigatè a.'); return false; }
     const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/voice?role=admin');
     ws.binaryType = 'arraybuffer';
     try { await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(); }); }
@@ -550,7 +550,7 @@ async function micOpen() {
 }
 async function micToggle() {
     if (mic.on) return micOff();
-    if (!mic.ready) { micUI(false, 'Ap louvri mikwofòn nan...'); if (!(await micOpen())) return; }
+    if (!mic.ready) { micUI(false, 'Ap louvri VDJ live...'); if (!(await micOpen())) return; }
     mic.on = true;
     mic.ws.send(JSON.stringify({ type: 'start' }));
     micUI(true);
@@ -608,7 +608,7 @@ mon.dj = createDjPlayer({
     shouldRun: () => mon.on,
     onChange: (on) => { if (on) { mon.el.pause(); monShow('LIVE', 'VirtualDJ on air'); } else if (mon.on) monTune(); }
 });
-function monVoiceUI(on) { mon.von = on; mon.duck = on ? 0.2 : 1; mon.el.volume = mon.vol * mon.duck; mon.dj.duck(on); if (!on) mon.vnext = 0; }
+function monVoiceUI(on) { mon.von = on; mon.duck = on ? 0 : 1; mon.el.volume = mon.vol * mon.duck; mon.dj.duck(on); if (!on) mon.vnext = 0; }
 function monVoiceStart() {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (AC && !mon.vctx) mon.vctx = new AC();

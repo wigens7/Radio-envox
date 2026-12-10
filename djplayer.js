@@ -13,7 +13,7 @@ function createDjPlayer(opts) {
         const ctx = opts.getCtx();
         stopDecoder();
         if (!ctx || !p.supported) return;
-        gain = ctx.createGain(); gain.gain.value = ducked ? 0.2 : 1; gain.connect(ctx.destination);
+        gain = ctx.createGain(); gain.gain.value = ducked ? 0 : 1; gain.connect(ctx.destination);
         dec = new AudioDecoder({
             output: (ad) => {
                 try {
@@ -45,6 +45,6 @@ function createDjPlayer(opts) {
         sock.onclose = () => { set(false); if (ws === sock) { ws = null; if (opts.shouldRun()) setTimeout(p.connect, 3000); } };
     };
     p.disconnect = () => { const s = ws; ws = null; set(false); try { s && s.close(); } catch (e) {} };
-    p.duck = (d) => { ducked = d; if (gain) gain.gain.value = d ? 0.2 : 1; }; // the host's microphone lowers the music
+    p.duck = (d) => { ducked = d; if (gain) gain.gain.value = d ? 0 : 1; }; // VDJ live mutes the music
     return p;
 }
