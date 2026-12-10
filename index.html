@@ -229,7 +229,8 @@
         audioEl.preload = 'auto';
         let userVol = 0.8;           // the listener's volume
         let fade = 1;                // 1 -> 0 over the last seconds of a track
-        const applyVol = () => { audioEl.volume = Math.max(0, Math.min(1, userVol * fade)); };
+        let duck = 1; // music level while the host speaks
+        const applyVol = () => { audioEl.volume = Math.max(0, Math.min(1, userVol * fade * duck)); };
         applyVol();
         let isPlaying = false;
         let playlist = { shows: [], samples: [], currentSlot: 0 };
@@ -392,6 +393,7 @@
             isPlaying = true;
             setVolume(100);
             unlockSpot();
+            voiceConnect();
             await refreshPlaylist();
             // Live stream: the listener joins where the admin's broadcast is right now; only the admin starts it.
             if (!tuneIn()) {
@@ -452,6 +454,32 @@
         // Spots go through Web Audio: one context unlocked by the Play click mixes over the show on every browser (incl. iOS).
         let audioCtx = null;
         const padBuffers = {};       // url -> AudioBuffer (or 'loading')
+        // Host's live voice: PCM chunks arrive over a WebSocket and are scheduled on the Web Audio clock; the music ducks meanwhile.
+        let voiceWs = null, voiceOn = false, voiceNext = 0, voiceRate = 16000;
+        function voiceUI(on) {
+            voiceOn = on; duck = on ? 0.2 : 1; applyVol();
+            document.getElementById('voice-pill').classList.toggle('hidden', !on);
+            if (!on) voiceNext = 0;
+        }
+        function voiceConnect() {
+            if (voiceWs && voiceWs.readyState <= 1) return;
+            try {
+                const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/voice');
+                ws.binaryType = 'arraybuffer';
+                voiceWs = ws;
+                ws.onmessage = (e) => {
+                    if (typeof e.data === 'string') { try { const m = JSON.parse(e.data); voiceRate = m.rate || 16000; voiceUI(m.type === 'start'); } catch (x) {} return; }
+                    if (!voiceOn || !audioCtx || !isPlaying) return;
+                    const pcm = new Int16Array(e.data), buf = audioCtx.createBuffer(1, pcm.length, voiceRate), ch = buf.getChannelData(0);
+                    for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+                    const src = audioCtx.createBufferSource(); src.buffer = buf; src.connect(audioCtx.destination);
+                    const now = audioCtx.currentTime;
+                    if (voiceNext < now + 0.05 || voiceNext > now + 1.5) voiceNext = now + 0.2; // jitter buffer, and resync after a stall
+                    src.start(voiceNext); voiceNext += buf.duration;
+                };
+                ws.onclose = () => { voiceUI(false); if (voiceWs === ws) { voiceWs = null; if (isPlaying) setTimeout(voiceConnect, 3000); } };
+            } catch (e) {}
+        }
         function unlockSpot() { // call inside a click
             try {
                 const AC = window.AudioContext || window.webkitAudioContext;
@@ -663,5 +691,6 @@
             );
         }
     </script>
+    <div id="voice-pill" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-50 bg-red-600 text-white text-sm font-bold rounded-full px-4 py-2 shadow-lg flex items-center gap-2"><i class="fa-solid fa-microphone"></i> Animatè a ap pale</div>
 </body>
 </html>

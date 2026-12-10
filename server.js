@@ -2,6 +2,7 @@ const express = require("express");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { WebSocketServer } = require("ws");
 const {
   S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand,
 } = require("@aws-sdk/client-s3");
@@ -462,7 +463,52 @@ app.use((err, req, res, next) => {
   res.status(err.status || 500).json({ error: err.message || "Erè sèvè." });
 });
 
-app.listen(PORT, "0.0.0.0", () => {
+const server = app.listen(PORT, "0.0.0.0", () => {
   console.log(`Radio Envox ap kouri sou pò ${PORT} (estokaj: ${useR2 ? "Cloudflare R2" : "disk lokal"})`);
   if (!ADMIN_PASSWORD) console.warn("ADMIN_PASSWORD pa defini: koneksyon admin dezaktive.");
 });
+
+// ---------- live voice: the admin's microphone, relayed to every listener ----------
+// Admin sends {type:"start"|"stop"} as text and 16 kHz mono Int16 PCM chunks as binary; listeners get the same.
+const VOICE_RATE = 16000;
+const voice = { admin: null, on: false, listeners: new Set() };
+const voiceWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+const voiceState = () => JSON.stringify({ type: voice.on ? "start" : "stop", rate: VOICE_RATE });
+function voiceBroadcast(data, isBinary) {
+  for (const l of voice.listeners) {
+    if (l.readyState === 1 && l.bufferedAmount < 256 * 1024) l.send(data, { binary: isBinary });
+  }
+}
+function voiceSet(on) {
+  if (voice.on === on) return;
+  voice.on = on;
+  voiceBroadcast(voiceState(), false);
+}
+server.on("upgrade", (req, socket, head) => {
+  if (!req.url.startsWith("/api/voice")) return socket.destroy();
+  const wantsAdmin = req.url.includes("role=admin");
+  if (wantsAdmin && !isAdmin(req)) { socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n"); return socket.destroy(); }
+  voiceWss.handleUpgrade(req, socket, head, (ws) => {
+    ws.alive = true;
+    ws.on("pong", () => { ws.alive = true; });
+    if (wantsAdmin) {
+      if (voice.admin && voice.admin !== ws) { try { voice.admin.close(); } catch (e) {} }
+      voice.admin = ws;
+      ws.on("message", (data, isBinary) => {
+        if (voice.admin !== ws) return;
+        if (isBinary) { if (voice.on) voiceBroadcast(data, true); return; }
+        try { const m = JSON.parse(data.toString()); if (m.type === "start") voiceSet(true); else if (m.type === "stop") voiceSet(false); } catch (e) {}
+      });
+      ws.on("close", () => { if (voice.admin === ws) { voice.admin = null; voiceSet(false); } });
+    } else {
+      voice.listeners.add(ws);
+      ws.send(voiceState());
+      ws.on("message", () => {});
+      ws.on("close", () => voice.listeners.delete(ws));
+    }
+    ws.on("error", () => {});
+  });
+});
+setInterval(() => { // drop dead connections and keep idle ones open through the proxy
+  for (const ws of voiceWss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; try { ws.ping(); } catch (e) {} }
+}, 25000);

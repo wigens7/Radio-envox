@@ -57,6 +57,16 @@
             <button data-tab="pad" class="tab-btn px-4 py-2 rounded-xl text-sm font-bold border transition">PAD</button>
         </div>
 
+        <!-- Microphone: the host talks over the music, listeners hear the voice live -->
+        <div class="bg-cardBg border border-blue-900/40 rounded-2xl p-3 mb-3 flex items-center gap-3">
+            <button id="mic-btn" class="w-11 h-11 shrink-0 rounded-full bg-slate-700 text-white flex items-center justify-center transition"><i id="mic-icon" class="fa-solid fa-microphone"></i></button>
+            <div class="min-w-0 flex-1">
+                <p id="mic-label" class="text-[11px] uppercase tracking-wider text-yellow-400 font-bold">Mikwofòn</p>
+                <p id="mic-title" class="text-sm font-bold truncate">Peze pou w pale sou mizik la</p>
+                <div class="h-1 mt-1 rounded bg-slate-800 overflow-hidden"><div id="mic-level" class="h-full bg-red-500" style="width:0"></div></div>
+            </div>
+        </div>
+
         <!-- Admin live monitor: the admin hears the same stream as the public -->
         <div class="bg-cardBg border border-blue-900/40 rounded-2xl p-3 mb-6 flex items-center gap-3">
             <button id="mon-btn" class="w-11 h-11 shrink-0 rounded-full bg-gradient-to-r from-yellow-400 to-amber-500 text-blue-950 flex items-center justify-center"><i id="mon-icon" class="fa-solid fa-play"></i></button>
@@ -361,6 +371,59 @@ async function firePad(i) {
     const ev = await jsonSend('POST', '/api/admin/pads/' + i + '/fire', {}).catch(e => { toast(e.message); });
     if (ev) mon.seenPad = ev.seq;
 }
+
+// ---- Microphone: stream the host's voice to every listener ----
+const mic = { on: false, ws: null, stream: null, ctx: null, proc: null };
+function micUI(on, msg) {
+    $('mic-btn').className = 'w-11 h-11 shrink-0 rounded-full flex items-center justify-center transition ' + (on ? 'bg-red-600 animate-pulse' : 'bg-slate-700');
+    $('mic-label').textContent = on ? 'AN DIRÈK - ou ap pale' : 'Mikwofòn';
+    $('mic-title').textContent = msg || (on ? 'Piblik la tande w. Peze ankò pou w sispann.' : 'Peze pou w pale sou mizik la');
+    if (!on) $('mic-level').style.width = '0';
+}
+function micStop() {
+    mic.on = false;
+    try { if (mic.ws && mic.ws.readyState === 1) mic.ws.send(JSON.stringify({ type: 'stop' })); mic.ws && mic.ws.close(); } catch (e) {}
+    try { mic.proc && (mic.proc.onaudioprocess = null, mic.proc.disconnect()); mic.ctx && mic.ctx.close(); } catch (e) {}
+    if (mic.stream) mic.stream.getTracks().forEach(t => t.stop());
+    mic.ws = mic.stream = mic.ctx = mic.proc = null;
+    micUI(false);
+}
+async function micStart() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return micUI(false, 'Navigatè sa a pa sipòte mikwofòn (mande HTTPS).');
+    try {
+        mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    } catch (e) { return micUI(false, 'Mikwofòn bloke. Otorize l nan navigatè a.'); }
+    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/voice?role=admin');
+    ws.binaryType = 'arraybuffer';
+    try { await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(); }); }
+    catch (e) { mic.stream.getTracks().forEach(t => t.stop()); mic.stream = null; return micUI(false, 'Pa gen koneksyon ak sèvè a.'); }
+    mic.ws = ws; mic.on = true;
+    ws.onclose = () => { if (mic.ws === ws) micStop(); };
+    const AC = window.AudioContext || window.webkitAudioContext;
+    mic.ctx = new AC();
+    const ratio = mic.ctx.sampleRate / 16000;
+    const src = mic.ctx.createMediaStreamSource(mic.stream);
+    mic.proc = mic.ctx.createScriptProcessor(2048, 1, 1);
+    const mute = mic.ctx.createGain(); mute.gain.value = 0; // the processor only runs while connected to the output
+    src.connect(mic.proc); mic.proc.connect(mute); mute.connect(mic.ctx.destination);
+    mic.proc.onaudioprocess = (e) => {
+        const inp = e.inputBuffer.getChannelData(0), n = Math.floor(inp.length / ratio), out = new Int16Array(n);
+        let peak = 0;
+        for (let i = 0; i < n; i++) {
+            const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.floor((i + 1) * ratio));
+            let sum = 0; for (let j = a; j < b && j < inp.length; j++) sum += inp[j];
+            const v = Math.max(-1, Math.min(1, sum / (b - a)));
+            peak = Math.max(peak, Math.abs(v));
+            out[i] = v < 0 ? v * 32768 : v * 32767;
+        }
+        $('mic-level').style.width = Math.min(100, Math.round(peak * 140)) + '%';
+        if (ws.readyState === 1 && ws.bufferedAmount < 200000) ws.send(out.buffer);
+    };
+    ws.send(JSON.stringify({ type: 'start' }));
+    micUI(true);
+}
+$('mic-btn').addEventListener('click', () => mic.on ? micStop() : micStart());
+window.addEventListener('beforeunload', () => { if (mic.on) micStop(); });
 
 // ---- Admin live monitor (same timeline as the public player) ----
 const mon = { el: new Audio(), on: false, vol: 1, pl: { shows: [], samples: [], pads: [] }, skew: 0, seenLive: null, seenPad: null, pendingSlot: null };
