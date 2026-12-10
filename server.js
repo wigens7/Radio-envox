@@ -456,6 +456,7 @@ if (!useR2) app.use("/media", express.static(UPLOAD_DIR, { index: false, dotfile
 
 // ---------- pages ----------
 app.get("/", (req, res) => res.sendFile(path.join(__dirname, "index.html")));
+app.get("/djplayer.js", (req, res) => res.type("js").sendFile(path.join(__dirname, "djplayer.js")));
 app.get("/admin", (req, res) => res.sendFile(path.join(__dirname, "admin.html")));
 
 app.use((err, req, res, next) => {
@@ -488,6 +489,7 @@ function voiceSet(on) {
   voiceBroadcast(voiceState(), false);
 }
 server.on("upgrade", (req, socket, head) => {
+  if (req.url.startsWith("/api/dj")) return; // handled below
   if (!req.url.startsWith("/api/voice")) return socket.destroy();
   const wantsAdmin = req.url.includes("role=admin");
   if (wantsAdmin && !isAdmin(req)) { socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n"); return socket.destroy(); }
@@ -517,4 +519,56 @@ server.on("upgrade", (req, socket, head) => {
 });
 setInterval(() => { // drop dead connections and keep idle ones open through the proxy
   for (const ws of voiceWss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; try { ws.ping(); } catch (e) {} }
+}, 25000);
+
+// ---------- VirtualDJ on air: the admin's audio input (a virtual cable fed by VirtualDJ), relayed to every listener ----------
+// Admin sends {type:"start"|"stop", rate, channels} as text and Opus packets as binary; listeners get the same.
+const dj = { admin: null, on: false, rate: 48000, channels: 2, listeners: new Set() };
+const djWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+const djState = () => JSON.stringify({ type: dj.on ? "start" : "stop", rate: dj.rate, channels: dj.channels });
+function djBroadcast(data, isBinary) {
+  for (const l of dj.listeners) if (l.readyState === 1 && l.bufferedAmount < 512 * 1024) l.send(data, { binary: isBinary });
+}
+function djCount() {
+  if (dj.admin && dj.admin.readyState === 1) dj.admin.send(JSON.stringify({ type: "listeners", n: dj.listeners.size }));
+}
+function djSet(on) {
+  if (dj.on === on) return;
+  dj.on = on;
+  djBroadcast(djState(), false);
+}
+server.on("upgrade", (req, socket, head) => {
+  if (!req.url.startsWith("/api/dj")) return;
+  const wantsAdmin = req.url.includes("role=admin");
+  if (wantsAdmin && !isAdmin(req)) { socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n"); return socket.destroy(); }
+  socket.setNoDelay(true);
+  djWss.handleUpgrade(req, socket, head, (ws) => {
+    ws.alive = true;
+    ws.on("pong", () => { ws.alive = true; });
+    if (wantsAdmin) {
+      if (dj.admin && dj.admin !== ws) { try { dj.admin.close(); } catch (e) {} }
+      dj.admin = ws;
+      djCount();
+      ws.on("message", (data, isBinary) => {
+        if (dj.admin !== ws) return;
+        if (isBinary) { if (dj.on) djBroadcast(data, true); return; }
+        try {
+          const m = JSON.parse(data.toString());
+          if (m.type === "start") { dj.rate = Number(m.rate) || 48000; dj.channels = Number(m.channels) === 1 ? 1 : 2; dj.on = false; djSet(true); }
+          else if (m.type === "stop") djSet(false);
+        } catch (e) {}
+      });
+      ws.on("close", () => { if (dj.admin === ws) { dj.admin = null; djSet(false); } });
+    } else {
+      dj.listeners.add(ws);
+      djCount();
+      ws.send(djState());
+      ws.on("message", () => {});
+      ws.on("close", () => { dj.listeners.delete(ws); djCount(); });
+    }
+    ws.on("error", () => {});
+  });
+});
+setInterval(() => {
+  for (const ws of djWss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; try { ws.ping(); } catch (e) {} }
 }, 25000);

@@ -209,6 +209,7 @@
     </footer>
 
     <!-- JavaScript Interactive Logic -->
+    <script src="/djplayer.js"></script>
     <script>
         // Toggle Mobile Menu
         function toggleMobileMenu() {
@@ -305,7 +306,7 @@
             return skipSelf ? showBySlot(slot) || null : null;
         }
         function playShow(show) {
-            if (!show) return;
+            if (!show || (djp && djp.on)) return;
             phase = 'show';
             pendingSlot = null;
             currentSlot = show.slot;
@@ -323,6 +324,7 @@
             return pool[Math.floor(Math.random() * pool.length)];
         }
         function playSample() {
+            if (djp.on) return true;
             const s = (plannedSample && playlist.samples.find(x => x.id === plannedSample.id)) || pickSample();
             plannedSample = null;
             if (!s) return false;
@@ -393,10 +395,13 @@
             isPlaying = true;
             setVolume(100);
             unlockSpot();
-            voiceConnect();
+            voiceConnect(); djp.connect();
             await refreshPlaylist();
             // Live stream: the listener joins where the admin's broadcast is right now; only the admin starts it.
-            if (!tuneIn()) {
+            let noLive = !tuneIn();
+            // no live show: the VirtualDJ state may still be on its way over the socket
+            for (let i = 0; noLive && !djp.on && i < 15; i++) await new Promise(r => setTimeout(r, 100));
+            if (noLive && !djp.on) {
                 isPlaying = false; setPlayIcon(false);
                 showNowPlaying('Kounye a la a', 'Pa gen emisyon live kounye a', 'Admin nan poko kòmanse emisyon an', null);
             }
@@ -421,6 +426,7 @@
         }
         // Put the listener on the live timeline: sample first, then the show, measured from the admin's click.
         function tuneIn() {
+            if (djp.on) return true; // VirtualDJ is on air
             const live = playlist.live;
             const show = live && live.slot !== null ? showBySlot(live.slot) : null;
             if (!show) return false;
@@ -457,7 +463,7 @@
         // Host's live voice: PCM chunks arrive over a WebSocket and are scheduled on the Web Audio clock; the music ducks meanwhile.
         let voiceWs = null, voiceOn = false, voiceNext = 0, voiceRate = 16000;
         function voiceUI(on) {
-            voiceOn = on; duck = on ? 0.2 : 1; applyVol();
+            voiceOn = on; duck = on ? 0.2 : 1; applyVol(); djp.duck(on);
             document.getElementById('voice-pill').classList.toggle('hidden', !on);
             if (!on) voiceNext = 0;
         }
@@ -480,6 +486,16 @@
                 ws.onclose = () => { voiceUI(false); if (voiceWs === ws) { voiceWs = null; if (isPlaying) setTimeout(voiceConnect, 3000); } };
             } catch (e) {}
         }
+        // VirtualDJ on air: while it runs, the show playlist is paused and the DJ's sound plays instead.
+        var djp = createDjPlayer({
+            getCtx: () => audioCtx,
+            shouldRun: () => isPlaying,
+            onChange: (on) => {
+                document.getElementById('dj-pill').classList.toggle('hidden', !on);
+                if (on) { audioEl.pause(); if (isPlaying) setPlayIcon(true); showNowPlaying('Kounye a la a', 'VirtualDJ on air', 'Radio Envox', null); }
+                else if (isPlaying && !tuneIn()) showNowPlaying('Kounye a la a', 'Pa gen emisyon live kounye a', 'Admin nan poko kòmanse emisyon an', null);
+            }
+        });
         function unlockSpot() { // call inside a click
             try {
                 const AC = window.AudioContext || window.webkitAudioContext;
@@ -691,6 +707,7 @@
             );
         }
     </script>
+    <div id="dj-pill" class="hidden fixed bottom-16 left-1/2 -translate-x-1/2 z-50 bg-yellow-400 text-blue-950 text-sm font-bold rounded-full px-4 py-2 shadow-lg flex items-center gap-2"><i class="fa-solid fa-compact-disc fa-spin"></i> VirtualDJ on air</div>
     <div id="voice-pill" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-50 bg-red-600 text-white text-sm font-bold rounded-full px-4 py-2 shadow-lg flex items-center gap-2"><i class="fa-solid fa-microphone"></i> Animatè a ap pale</div>
 </body>
 </html>
