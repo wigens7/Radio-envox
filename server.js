@@ -479,6 +479,9 @@ function voiceBroadcast(data, isBinary) {
     if (l.readyState === 1 && l.bufferedAmount < 256 * 1024) l.send(data, { binary: isBinary });
   }
 }
+function voiceCount() { // tell the admin how many listeners are connected to the voice channel
+  if (voice.admin && voice.admin.readyState === 1) voice.admin.send(JSON.stringify({ type: "listeners", n: voice.listeners.size }));
+}
 function voiceSet(on) {
   if (voice.on === on) return;
   voice.on = on;
@@ -488,12 +491,14 @@ server.on("upgrade", (req, socket, head) => {
   if (!req.url.startsWith("/api/voice")) return socket.destroy();
   const wantsAdmin = req.url.includes("role=admin");
   if (wantsAdmin && !isAdmin(req)) { socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n"); return socket.destroy(); }
+  socket.setNoDelay(true); // send small audio chunks at once, no Nagle batching
   voiceWss.handleUpgrade(req, socket, head, (ws) => {
     ws.alive = true;
     ws.on("pong", () => { ws.alive = true; });
     if (wantsAdmin) {
       if (voice.admin && voice.admin !== ws) { try { voice.admin.close(); } catch (e) {} }
       voice.admin = ws;
+      voiceCount();
       ws.on("message", (data, isBinary) => {
         if (voice.admin !== ws) return;
         if (isBinary) { if (voice.on) voiceBroadcast(data, true); return; }
@@ -502,9 +507,10 @@ server.on("upgrade", (req, socket, head) => {
       ws.on("close", () => { if (voice.admin === ws) { voice.admin = null; voiceSet(false); } });
     } else {
       voice.listeners.add(ws);
+      voiceCount();
       ws.send(voiceState());
       ws.on("message", () => {});
-      ws.on("close", () => voice.listeners.delete(ws));
+      ws.on("close", () => { voice.listeners.delete(ws); voiceCount(); });
     }
     ws.on("error", () => {});
   });
