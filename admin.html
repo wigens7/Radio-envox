@@ -68,7 +68,7 @@
                 </div>
             </div>
             <div class="flex items-center gap-2 mt-2">
-                <select id="dj-dev" class="min-w-0 flex-1 bg-slate-950 border border-blue-900/60 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:border-yellow-400"><option value="">Antre pa defo</option></select>
+                <select id="dj-dev" class="min-w-0 flex-1 bg-slate-950 border border-blue-900/60 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:border-yellow-400"><option value="">Chwazi antre odyo a...</option></select>
                 <button id="dj-refresh" class="text-xs text-yellow-400 hover:underline shrink-0">Chaje lis</button>
             </div>
             <p class="text-[11px] text-slate-500 mt-2">VirtualDJ: Settings, Audio, Master output sou "CABLE Input" (VB-Cable). Isit la chwazi "CABLE Output".</p>
@@ -394,7 +394,8 @@ async function firePad(i) {
 const djc = { on: false, ws: null, stream: null, ctx: null, proc: null, enc: null, listeners: null, ts: 0 };
 const DJ_RATE = 48000, DJ_BITRATE = 80000;
 function djMsg() {
-    return djc.on ? 'Estasyon an ap jwe VirtualDJ' + (djc.listeners === null ? '' : ' (' + djc.listeners + ' koutè konekte)') + '. Peze pou w sispann.' : 'Chwazi antre odyo a (CABLE Output), epi peze';
+    if (djc.on && djc.quiet) return 'PA GEN SON nan "' + djc.label + '". Tcheke Master output VirtualDJ sou CABLE Input epi mizik la ap jwe.';
+    return djc.on ? 'Ap voye "' + djc.label + '"' + (djc.listeners === null ? '' : ' (' + djc.listeners + ' koutè konekte)') + '. Peze pou w sispann.' : 'Chwazi antre odyo a (CABLE Output), epi peze';
 }
 function djUI(on, msg) {
     $('dj-btn').className = 'w-11 h-11 shrink-0 rounded-full flex items-center justify-center transition ' + (on ? 'bg-yellow-400 text-blue-950 animate-pulse' : 'bg-slate-700 text-white');
@@ -409,8 +410,8 @@ async function djDevices(ask) {
     } catch (e) {}
     const list = (await navigator.mediaDevices.enumerateDevices()).filter(x => x.kind === 'audioinput');
     const saved = localStorage.getItem('envox_dj_dev') || '';
-    $('dj-dev').innerHTML = '<option value="">Antre pa defo</option>' + list.map(x => `<option value="${esc(x.deviceId)}">${esc(x.label || 'Antre odyo')}</option>`).join('');
-    const cable = list.find(x => /cable output/i.test(x.label));
+    $('dj-dev').innerHTML = '<option value="">Chwazi antre odyo a...</option>' + list.map(x => `<option value="${esc(x.deviceId)}">${esc(x.label || 'Antre odyo')}</option>`).join('');
+    const cable = list.find(x => /cable output/i.test(x.label)) || list.find(x => /vb-audio|virtual|stereo mix|mix st/i.test(x.label));
     $('dj-dev').value = list.some(x => x.deviceId === saved) ? saved : (cable ? cable.deviceId : '');
 }
 function djStop() {
@@ -427,9 +428,12 @@ function djStop() {
 async function djStart() {
     if (!('AudioEncoder' in window)) return djUI(false, 'Navigatè sa a pa sipòte (sèvi ak Chrome oswa Edge).');
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return djUI(false, 'Navigatè sa a pa sipòte antre odyo (mande HTTPS).');
-    const dev = $('dj-dev').value;
-    localStorage.setItem('envox_dj_dev', dev);
     djUI(false, 'Ap louvri antre odyo a...');
+    if (!$('dj-dev').value) await djDevices(true); // ask permission so the device names are visible, and pick the cable
+    const dev = $('dj-dev').value;
+    // never fall back to the default input: that is the microphone, not VirtualDJ
+    if (!dev) return djUI(false, 'Pa jwenn "CABLE Output". Enstale VB-Cable, epi chwazi antre a nan lis la.');
+    localStorage.setItem('envox_dj_dev', dev);
     try {
         // music: no echo cancellation, no noise suppression, no automatic gain
         djc.stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: dev ? { exact: dev } : undefined, echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: DJ_RATE } });
@@ -439,6 +443,8 @@ async function djStart() {
     try { await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(); }); }
     catch (e) { djc.stream.getTracks().forEach(t => t.stop()); djc.stream = null; return djUI(false, 'Pa gen koneksyon ak sèvè a.'); }
     djc.ws = ws;
+    djc.label = (djc.stream.getAudioTracks()[0] || {}).label || '';
+    djc.quietSince = Date.now(); djc.quiet = false;
     ws.onmessage = (e) => { try { const m = JSON.parse(e.data); if (m.type === 'listeners') { djc.listeners = m.n; if (djc.on) $('dj-title').textContent = djMsg(); } } catch (x) {} };
     ws.onclose = () => { if (djc.ws === ws) { djStop(); djUI(false, 'Koneksyon an tonbe. Peze ankò.'); } };
     djc.enc = new AudioEncoder({
@@ -458,7 +464,10 @@ async function djStart() {
         const l = e.inputBuffer.getChannelData(0), r = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : l;
         planar.set(l, 0); planar.set(r, n);
         let peak = 0; for (let i = 0; i < n; i += 8) peak = Math.max(peak, Math.abs(l[i]), Math.abs(r[i]));
-        $('dj-level').style.width = Math.min(100, Math.round(peak * 100)) + '%';
+        $('dj-level').style.width = Math.min(100, Math.round(Math.sqrt(peak) * 100)) + '%'; // sqrt: quiet music still moves the bar
+        if (peak > 0.003) djc.quietSince = Date.now();
+        const quiet = Date.now() - djc.quietSince > 4000;
+        if (quiet !== djc.quiet) { djc.quiet = quiet; $('dj-title').textContent = djMsg(); $('dj-title').classList.toggle('text-red-400', quiet); }
         if (!djc.enc || djc.enc.state !== 'configured' || djc.enc.encodeQueueSize > 20) return;
         const ad = new AudioData({ format: 'f32-planar', sampleRate: DJ_RATE, numberOfFrames: n, numberOfChannels: 2, timestamp: djc.ts, data: planar });
         djc.ts += Math.round(n / DJ_RATE * 1e6);
