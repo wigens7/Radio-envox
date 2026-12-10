@@ -469,9 +469,9 @@ setInterval(() => { // fade out the last seconds of each track, like the public 
     const d = mon.el.duration;
     if (!mon.on || !isFinite(d) || d <= 0) return;
     const rem = d - mon.el.currentTime, F = Math.min(3, d / 3);
-    mon.el.volume = mon.vol * (rem < F ? Math.max(0, rem / F) : 1);
+    mon.el.volume = mon.vol * mon.duck * (rem < F ? Math.max(0, rem / F) : 1);
 }, 100);
-mon.el.addEventListener('loadstart', () => { mon.el.volume = mon.vol; });
+mon.el.addEventListener('loadstart', () => { mon.el.volume = mon.vol * mon.duck; });
 mon.el.addEventListener('ended', () => {
     const show = mon.pendingSlot !== null && mon.pl.shows.find(s => s.slot === mon.pendingSlot);
     if (show && mon.on) { mon.pendingSlot = null; monShow('LIVE', show.title); mon.el.src = show.audioUrl; mon.el.play().catch(() => {}); }
@@ -488,15 +488,40 @@ async function monRefresh() {
     }
     mon.seenPad = pseq;
 }
+// The monitor also hears the host's voice, like a listener: it connects to the voice channel while the monitor is on,
+// plays the PCM chunks on Web Audio and lowers the music while the host speaks. Use headphones, or the mic hears the speakers.
+mon.duck = 1; mon.vws = null; mon.vctx = null; mon.vnext = 0; mon.vrate = 16000; mon.von = false;
+function monVoiceUI(on) { mon.von = on; mon.duck = on ? 0.2 : 1; mon.el.volume = mon.vol * mon.duck; if (!on) mon.vnext = 0; }
+function monVoiceStart() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC && !mon.vctx) mon.vctx = new AC();
+    if (mon.vctx) mon.vctx.resume();
+    if (mon.vws && mon.vws.readyState <= 1) return;
+    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/voice');
+    ws.binaryType = 'arraybuffer'; mon.vws = ws;
+    ws.onmessage = (e) => {
+        if (typeof e.data === 'string') { try { const m = JSON.parse(e.data); mon.vrate = m.rate || 16000; monVoiceUI(m.type === 'start'); } catch (x) {} return; }
+        if (!mon.von || !mon.on || !mon.vctx) return;
+        const pcm = new Int16Array(e.data), buf = mon.vctx.createBuffer(1, pcm.length, mon.vrate), ch = buf.getChannelData(0);
+        for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+        const s = mon.vctx.createBufferSource(); s.buffer = buf;
+        const g = mon.vctx.createGain(); g.gain.value = mon.vol; s.connect(g); g.connect(mon.vctx.destination);
+        const now = mon.vctx.currentTime;
+        if (mon.vnext < now + 0.02 || mon.vnext > now + 0.8) mon.vnext = now + 0.1;
+        s.start(mon.vnext); mon.vnext += buf.duration;
+    };
+    ws.onclose = () => { monVoiceUI(false); if (mon.vws === ws) { mon.vws = null; if (mon.on) setTimeout(monVoiceStart, 3000); } };
+}
+function monVoiceStop() { const ws = mon.vws; mon.vws = null; monVoiceUI(false); try { ws && ws.close(); } catch (e) {} }
 function startMonitor() {
     monRefresh(); setInterval(monRefresh, 2000);
     $('mon-btn').addEventListener('click', async () => {
         mon.on = !mon.on;
         $('mon-icon').className = 'fa-solid ' + (mon.on ? 'fa-stop' : 'fa-play');
-        if (!mon.on) { mon.el.pause(); return; }
-        await monRefresh(); mon.el.volume = mon.vol; monTune();
+        if (!mon.on) { mon.el.pause(); monVoiceStop(); return; }
+        await monRefresh(); mon.el.volume = mon.vol * mon.duck; monVoiceStart(); monTune();
     });
-    $('mon-vol').addEventListener('input', (e) => { mon.vol = e.target.value / 100; mon.el.volume = mon.vol; });
+    $('mon-vol').addEventListener('input', (e) => { mon.vol = e.target.value / 100; mon.el.volume = mon.vol * mon.duck; });
 }
 
 init();
