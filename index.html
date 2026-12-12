@@ -51,7 +51,7 @@
                 </div>
                 <div>
                     <h1 class="font-extrabold text-sm md:text-lg tracking-wide text-white whitespace-nowrap">RADIO ENVOX</h1>
-                    <a href="tel:+50949397949" class="hidden md:block text-[11px] leading-tight font-bold tracking-wide text-slate-300 hover:text-yellow-400 transition">ADMINISTRATION CONTACT (509) 4939 7949</a>
+                    <a href="tel:+50949397949" class="hidden lg:block whitespace-nowrap text-[11px] leading-tight font-bold tracking-wide text-slate-300 hover:text-yellow-400 transition">ADMINISTRATION CONTACT (509) 4939 7949</a>
                     <span class="text-[11px] md:text-xs text-yellow-400 flex items-center gap-1.5 font-semibold whitespace-nowrap">
                         <span class="w-2 h-2 rounded-full bg-yellow-400 animate-ping"></span> LIVE AN DIRÈK
                     </span>
@@ -88,7 +88,7 @@
         </div>
 
         <!-- Admin contact on phones: its own line, the header row is too narrow -->
-        <a href="tel:+50949397949" class="md:hidden block text-center text-[11px] font-bold tracking-wide text-slate-300 border-t border-blue-900/40 py-1.5">ADMINISTRATION CONTACT (509) 4939 7949</a>
+        <a href="tel:+50949397949" class="lg:hidden block text-center text-[11px] font-bold tracking-wide text-slate-300 border-t border-blue-900/40 py-1.5">ADMINISTRATION CONTACT (509) 4939 7949</a>
 
         <!-- Mobile Dropdown Menu -->
         <div id="mobile-menu" class="hidden md:hidden bg-cardBg border-b border-blue-900/40 px-4 pt-2 pb-4 space-y-2">
@@ -128,11 +128,9 @@
                 <!-- Audio Controls Box -->
                 <div class="w-full max-w-md bg-slate-900/90 border border-blue-900/60 rounded-2xl p-4 backdrop-blur shadow-inner flex flex-col gap-4">
                     <div class="flex items-center justify-center gap-6">
-                        <button onclick="playerPrev()" class="text-slate-400 hover:text-yellow-400 transition"><i class="fa-solid fa-backward-step text-lg"></i></button>
                         <button id="play-btn" onclick="togglePlay()" class="w-14 h-14 rounded-full bg-gradient-to-r from-yellow-400 to-amber-500 text-blue-950 flex items-center justify-center shadow-lg shadow-yellow-500/30 hover:scale-105 transition transform font-bold">
                             <i id="play-icon" class="fa-solid fa-play text-xl ml-0.5"></i>
                         </button>
-                        <button onclick="playerNext()" class="text-slate-400 hover:text-yellow-400 transition"><i class="fa-solid fa-forward-step text-lg"></i></button>
                     </div>
 
                     <!-- Volume Control & Listeners Counter -->
@@ -586,16 +584,6 @@
             if (!pad || !isPlaying) return;
             if ((Date.now() + clockSkew - ev.at) / 1000 > 8) return; // stale
             playSpot(pad);
-        }
-        function playerNext() { if (isPlaying) advance(); }
-        function playerPrev() {
-            if (!isPlaying) return;
-            if (phase === 'show' && audioEl.currentTime > 3) { audioEl.currentTime = 0; return; }
-            const slots = playlist.shows.map(s => s.slot);
-            if (!slots.length) return;
-            let prev = null;
-            for (let step = 1; step <= 24 && !prev; step++) prev = showBySlot((currentSlot - step + 48) % 24);
-            playShow(prev || showBySlot(currentSlot));
         }
         refreshPlaylist();
         setInterval(refreshPlaylist, 2000);
