@@ -89,6 +89,34 @@ const storage = {
 // ---------- tiny JSON store (db.json lives in the same storage, so it survives deploys) ----------
 let dbCache = null;
 let writeChain = Promise.resolve();
+// A show runs SHOW_SEC and then the stream moves on to the next show; inside it the tracks play in random order.
+const SHOW_SEC = Number(process.env.SHOW_SEC) || 3600; // env override is for tests
+// Older shows had a single `audio`: turn it into a one-track list.
+function migrateShows(db) {
+  db.shows = db.shows || {};
+  for (const s of Object.values(db.shows)) {
+    if (!s.tracks) {
+      s.tracks = s.audio ? [{ id: crypto.randomBytes(6).toString("hex"), audio: s.audio, audioName: s.audioName || "", durationSec: s.durationSec || 0 }] : [];
+    }
+    delete s.audio; delete s.audioName; delete s.durationSec;
+  }
+  return db;
+}
+// Random order, every track once before any repeats, long enough to fill the whole show. Stored in `live`, so every listener hears the same order.
+function buildQueue(show, lastId) {
+  const tr = ((show && show.tracks) || []).filter((t) => t.durationSec > 0);
+  if (!tr.length) return [];
+  const q = [];
+  let total = 0, last = lastId || null;
+  while (total < SHOW_SEC + 60 && q.length < 600) {
+    const bag = tr.slice();
+    for (let i = bag.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [bag[i], bag[j]] = [bag[j], bag[i]]; }
+    if (bag.length > 1 && bag[0].id === last) bag.push(bag.shift());
+    for (const t of bag) { q.push(t.id); total += t.durationSec; last = t.id; if (total >= SHOW_SEC + 60) break; }
+  }
+  return q;
+}
+
 async function loadDb() {
   if (dbCache) return dbCache;
   let raw = null;
@@ -104,7 +132,7 @@ async function loadDb() {
     if (useR2 && !isMissing(e)) throw e;
   }
   try {
-    dbCache = raw ? JSON.parse(raw) : { shows: {}, samples: [], live: null };
+    dbCache = migrateShows(raw ? JSON.parse(raw) : { shows: {}, samples: [], live: null });
   } catch {
     dbCache = { shows: {}, samples: [], live: null };
   }
@@ -162,7 +190,11 @@ function noteFail(ip) {
 }
 
 // ---------- API ----------
-const withUrls = (s) => ({ ...s, audioUrl: s.audio ? storage.url(s.audio) : null, coverUrl: s.cover ? storage.url(s.cover) : null });
+const withUrls = (s) => ({
+  title: s.title, host: s.host, cover: s.cover, updatedAt: s.updatedAt,
+  coverUrl: s.cover ? storage.url(s.cover) : null,
+  tracks: (s.tracks || []).map((t) => ({ id: t.id, name: t.audioName, durationSec: t.durationSec, audioUrl: storage.url(t.audio) })),
+});
 
 app.get("/api/shows", wrap(async (req, res) => {
   const db = await loadDb();
@@ -178,7 +210,7 @@ app.get("/api/playlist", wrap(async (req, res) => {
   for (let i = 0; i < SLOTS; i++) if (db.shows[i]) shows.push({ slot: i, ...withUrls(db.shows[i]) });
   const samples = db.samples.map((s) => ({ id: s.id, name: s.name, durationSec: s.durationSec || 0, audioUrl: storage.url(s.audio) }));
   const hour = Number(new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hour12: false, timeZone: RADIO_TZ }).format(new Date())) % 24;
-  res.json({ shows, samples, currentSlot: hour, live: db.live || null, now: Date.now(),
+  res.json({ shows, samples, showSec: SHOW_SEC, currentSlot: hour, live: db.live || null, now: Date.now(),
     pads: padList(db).map((p) => p && { name: p.name, durationSec: p.durationSec, audioUrl: storage.url(p.audio) }),
     padEvent: db.padEvent || null });
 }));
@@ -251,7 +283,7 @@ async function checkKey(key, kind) {
   return null;
 }
 
-app.put("/api/admin/shows/:slot", requireAdmin, express.json(), wrap(async (req, res) => {
+app.put("/api/admin/shows/:slot", requireAdmin, express.json({ limit: "1mb" }), wrap(async (req, res) => {
   const slot = Number(req.params.slot);
   if (!Number.isInteger(slot) || slot < 0 || slot >= SLOTS) return res.status(400).json({ error: "Slot pa valid." });
   const db = await loadDb();
@@ -259,24 +291,43 @@ app.put("/api/admin/shows/:slot", requireAdmin, express.json(), wrap(async (req,
   const b = req.body || {};
   const title = String(b.title || "").trim().slice(0, 100);
   if (!title) return res.status(400).json({ error: "Tit emisyon an obligatwa." });
-  if (!old && !b.audioKey) return res.status(400).json({ error: "Ajoute yon fichye MP3." });
-  for (const [k, kind] of [[b.audioKey, "audio"], [b.coverKey, "cover"]]) {
-    if (k) { const e = await checkKey(k, kind); if (e) return res.status(400).json({ error: e }); }
+  // new music for this show (appended to the list); one `audioKey` is still accepted
+  const items = Array.isArray(b.tracks) ? b.tracks : b.audioKey ? [{ audioKey: b.audioKey, audioName: b.audioName, durationSec: b.durationSec }] : [];
+  if (!old && !items.length) return res.status(400).json({ error: "Ajoute omwen yon mizik." });
+  if ((old ? old.tracks.length : 0) + items.length > 100) return res.status(400).json({ error: "Maksimòm 100 mizik pou chak emisyon." });
+  const added = [];
+  for (const it of items) {
+    const e = await checkKey(it && it.audioKey, "audio");
+    if (e) return res.status(400).json({ error: e });
+    const dur = Number(it.durationSec);
+    if (!(dur > 0)) return res.status(400).json({ error: "Mwen pa ka li dire mizik la: " + String(it.audioName || "").slice(0, 80) });
+    added.push({ id: crypto.randomBytes(6).toString("hex"), audio: it.audioKey, audioName: String(it.audioName || "").slice(0, 200), durationSec: dur });
   }
+  if (b.coverKey) { const e = await checkKey(b.coverKey, "cover"); if (e) return res.status(400).json({ error: e }); }
   const show = {
     title,
     host: String(b.host || "").trim().slice(0, 100),
-    audio: b.audioKey || old.audio,
-    audioName: b.audioKey ? String(b.audioName || "").slice(0, 200) : old.audioName,
-    durationSec: b.audioKey ? Number(b.durationSec) || 0 : old.durationSec,
+    tracks: [...(old ? old.tracks : []), ...added],
     cover: b.coverKey || (old && old.cover) || null,
     updatedAt: new Date().toISOString(),
   };
   db.shows[slot] = show;
   await saveDb(db);
-  if (old && b.audioKey) await storage.remove(old.audio);
   if (old && b.coverKey) await storage.remove(old.cover);
   res.json({ slot, ...withUrls(show) });
+}));
+
+app.delete("/api/admin/shows/:slot/tracks/:id", requireAdmin, wrap(async (req, res) => {
+  const slot = Number(req.params.slot);
+  const db = await loadDb();
+  const show = db.shows[slot];
+  const t = show && show.tracks.find((x) => x.id === req.params.id);
+  if (!t) return res.status(404).json({ error: "Mizik sa a pa egziste." });
+  if (show.tracks.length < 2) return res.status(400).json({ error: "Emisyon an dwe gen omwen yon mizik. Efase emisyon an si w vle retire l." });
+  show.tracks = show.tracks.filter((x) => x.id !== t.id);
+  await saveDb(db);
+  await storage.remove(t.audio);
+  res.json({ ok: true });
 }));
 
 // Next show after `slot` (hourly order, wrapping), and a random sample that differs from the previous one.
@@ -285,7 +336,7 @@ function planNext(db, slot, prevSampleId) {
   for (let step = 1; step <= 24; step++) { const c = (slot + step) % 24; if (db.shows[c]) { next = c; break; } }
   const pool = db.samples.length > 1 ? db.samples.filter((x) => x.id !== prevSampleId) : db.samples;
   const sample = pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
-  return { slot: next, sampleId: sample ? sample.id : null };
+  return { slot: next, sampleId: sample ? sample.id : null, queue: buildQueue(db.shows[next]) };
 }
 // Admin picks the live show. Every call bumps `seq`, so listeners hear a sample and then the show again.
 app.post("/api/admin/live", requireAdmin, express.json(), wrap(async (req, res) => {
@@ -295,7 +346,7 @@ app.post("/api/admin/live", requireAdmin, express.json(), wrap(async (req, res) 
   // The sample is picked here so every listener hears the same one at the same moment.
   const pool = db.samples.length > 1 ? db.samples.filter((x) => x.id !== (db.live && db.live.sampleId)) : db.samples;
   const sample = pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
-  db.live = { slot, seq: ((db.live && db.live.seq) || 0) + 1, at: Date.now(), sampleId: sample ? sample.id : null, next: planNext(db, slot, sample ? sample.id : null) };
+  db.live = { slot, seq: ((db.live && db.live.seq) || 0) + 1, at: Date.now(), sampleId: sample ? sample.id : null, queue: buildQueue(db.shows[slot]), next: planNext(db, slot, sample ? sample.id : null) };
   await saveDb(db);
   res.json(db.live);
 }));
@@ -315,7 +366,7 @@ app.delete("/api/admin/shows/:slot", requireAdmin, wrap(async (req, res) => {
     delete db.shows[slot];
     if (db.live && db.live.slot === slot) db.live = { slot: null, seq: db.live.seq, at: Date.now() };
     await saveDb(db);
-    await storage.remove(old.audio);
+    for (const t of old.tracks) await storage.remove(t.audio);
     await storage.remove(old.cover);
   }
   res.json({ ok: true });
@@ -386,14 +437,15 @@ setInterval(async () => {
     let live = db.live, changed = false;
     for (let guard = 0; guard < 30 && live && live.slot !== null; guard++) {
       const show = db.shows[live.slot];
-      if (!show || !show.durationSec) break;
+      if (!show) break;
       const sample = db.samples.find((x) => x.id === live.sampleId);
-      const endAt = live.at + (((sample && sample.durationSec) || 0) + show.durationSec) * 1000;
+      const endAt = live.at + (((sample && sample.durationSec) || 0) + SHOW_SEC) * 1000;
       if (Date.now() < endAt) break;
       let nx = live.next;
       if (!nx || !db.shows[nx.slot]) nx = planNext(db, live.slot, live.sampleId);
       if (nx.sampleId && !db.samples.find((x) => x.id === nx.sampleId)) nx = { slot: nx.slot, sampleId: null };
-      live = { slot: nx.slot, seq: live.seq + 1, at: endAt, sampleId: nx.sampleId, next: planNext(db, nx.slot, nx.sampleId) };
+      const queue = nx.queue && nx.queue.length ? nx.queue : buildQueue(db.shows[nx.slot]);
+      live = { slot: nx.slot, seq: live.seq + 1, at: endAt, sampleId: nx.sampleId, queue, next: planNext(db, nx.slot, nx.sampleId) };
       changed = true;
     }
     if (changed) { db.live = live; await saveDb(db); }
@@ -409,8 +461,8 @@ setInterval(async () => {
     const live = db.live, show = live && live.slot !== null && db.shows[live.slot];
     if (!show) return;
     const sample = db.samples.find((x) => x.id === live.sampleId);
-    const total = ((sample && sample.durationSec) || 0) + (show.durationSec || 0);
-    if (show.durationSec && (Date.now() - live.at) / 1000 > total + 2) return; // live show already over
+    const total = ((sample && sample.durationSec) || 0) + SHOW_SEC;
+    if ((Date.now() - live.at) / 1000 > total + 2) return; // live show already over
     const now = Date.now();
     const pads = padList(db);
     for (let n = FIRST_SCHEDULED_PAD; n < PADS; n++) {
@@ -474,6 +526,7 @@ if (!useR2) app.use("/media", express.static(UPLOAD_DIR, { index: false, dotfile
 
 // ---------- pages ----------
 app.get("/", (req, res) => res.sendFile(path.join(__dirname, "index.html")));
+app.get("/timeline.js", (req, res) => res.type("js").sendFile(path.join(__dirname, "timeline.js")));
 app.get("/djplayer.js", (req, res) => res.type("js").sendFile(path.join(__dirname, "djplayer.js")));
 app.get("/admin", (req, res) => res.sendFile(path.join(__dirname, "admin.html")));
 
