@@ -209,6 +209,7 @@
     </footer>
 
     <!-- JavaScript Interactive Logic -->
+    <script src="/timeline.js"></script>
     <script src="/djplayer.js"></script>
     <script>
         // Toggle Mobile Menu
@@ -305,15 +306,31 @@
             }
             return skipSelf ? showBySlot(slot) || null : null;
         }
-        function playShow(show) {
+        // A show is a list of tracks; the live broadcast carries the random order (live.queue), so everybody hears the same one.
+        let qIdx = 0;                // position in the live queue of the track playing
+        const showSec = () => playlist.showSec || EnvoxTimeline.SHOW_SEC;
+        const sampleSec = (lv) => { const sm = lv && playlist.samples.find(x => x.id === lv.sampleId); return sm ? (sm.durationSec || 0) : 0; };
+        const liveOf = (show) => (playlist.live && show && playlist.live.slot === show.slot ? playlist.live : null);
+        function firstTrackUrl(show) { const p = show && EnvoxTimeline.at(show, liveOf(show), 0); return p && p.track.audioUrl; }
+        // Seconds left in the live show's 60 minutes (null when this player is not following the live show).
+        function showRemaining() {
+            const lv = playlist.live;
+            if (phase !== 'show' || !lv || lv.slot === null || lv.slot !== currentSlot || followedSeq !== lv.seq) return null;
+            return showSec() - ((Date.now() + clockSkew - lv.at) / 1000 - sampleSec(lv));
+        }
+        function playShow(show, pos) {
             if (!show || (djp && djp.on)) return;
+            pos = pos || EnvoxTimeline.at(show, liveOf(show), 0);
+            if (!pos) return;
             phase = 'show';
             pendingSlot = null;
             currentSlot = show.slot;
-            showNowPlaying('Kounye a la a', show.title, show.host || 'Radio Envox', show.coverUrl);
+            qIdx = pos.idx;
+            showNowPlaying('Kounye a la a', show.title, (pos.track.name ? pos.track.name + ' · ' : '') + (show.host || 'Radio Envox'), show.coverUrl);
             renderSchedule();
             fade = 1; applyVol();
-            audioEl.src = show.audioUrl;
+            audioEl.src = pos.track.audioUrl;
+            if (pos.off > 1) audioEl.addEventListener('loadedmetadata', () => { try { audioEl.currentTime = pos.off; } catch (e) {} }, { once: true });
             audioEl.play().catch(onPlayError);
         }
         let plannedSample = null;
@@ -343,9 +360,20 @@
                 // follow the server's plan, so the sample and the next show match what everybody else hears
                 const lv = playlist.live;
                 if (isPlaying && lv && lv.slot !== null && followedSeq !== null && lv.seq > followedSeq && tuneIn()) return; // server already moved on
+                // the show still has time left: next track of the queue (or catch up if this player fell behind)
+                if (isPlaying && lv && lv.slot !== null && followedSeq === lv.seq && showBySlot(lv.slot)) {
+                    const show = showBySlot(lv.slot), showEl = (Date.now() + clockSkew - lv.at) / 1000 - sampleSec(lv);
+                    if (showEl < showSec() - 1) {
+                        let pos = EnvoxTimeline.at(show, lv, showEl);
+                        if (!pos || pos.idx <= qIdx) pos = EnvoxTimeline.after(show, lv, qIdx);
+                        if (pos) return playShow(show, pos);
+                    }
+                }
                 if (isPlaying && lv && lv.slot !== null && lv.next && showBySlot(lv.next.slot)) {
                     plannedSample = lv.next.sampleId ? playlist.samples.find(x => x.id === lv.next.sampleId) || null : null;
                     pendingSlot = lv.next.slot; followedSeq = lv.seq + 1;
+                    // the same timeline the server publishes when the show ends, so the next tracks follow without waiting for the network
+                    playlist.live = { slot: lv.next.slot, seq: lv.seq + 1, at: lv.at + (sampleSec(lv) + showSec()) * 1000, sampleId: lv.next.sampleId, queue: lv.next.queue || [], next: null };
                     if (plannedSample) return playSample();
                     return playShow(showBySlot(lv.next.slot));
                 }
@@ -358,19 +386,27 @@
             playShow(showFrom(currentSlot, true) || showBySlot(currentSlot));
         }
         // Fade out the last seconds of every track, and warm the browser cache with whatever plays next.
-        let warmedFor = null;
+        let warmedFor = null, boundarySeq = null;
         function warm(url) { if (!url) return; const w = new Audio(); w.preload = 'auto'; w.src = url; }
         setInterval(() => {
             const d = audioEl.duration;
             if (!isPlaying || !isFinite(d) || d <= 0) return;
-            const rem = d - audioEl.currentTime;
+            let rem = d - audioEl.currentTime;
+            const sr = showRemaining(); // the show ends on the dot, even in the middle of a track
+            if (sr !== null) {
+                rem = Math.min(rem, sr);
+                if (sr <= 0.05 && boundarySeq !== playlist.live.seq) { boundarySeq = playlist.live.seq; advance(); return; }
+            }
             const F = Math.min(3, d / 3);
             fade = rem < F ? Math.max(0, rem / F) : 1;
             applyVol();
             if (rem < 10 && warmedFor !== audioEl.currentSrc) {
                 warmedFor = audioEl.currentSrc;
-                if (phase === 'show') { plannedSample = pickSample(); warm(plannedSample && plannedSample.audioUrl); }
-                else { const nx = (pendingSlot !== null && showBySlot(pendingSlot)) || showFrom(currentSlot, true) || showBySlot(currentSlot); warm(nx && nx.audioUrl); }
+                if (phase === 'show') {
+                    plannedSample = pickSample(); warm(plannedSample && plannedSample.audioUrl);
+                    const sh = showBySlot(currentSlot), np = sh && EnvoxTimeline.after(sh, liveOf(sh), qIdx);
+                    warm(np && np.track.audioUrl);
+                } else { const nx = (pendingSlot !== null && showBySlot(pendingSlot)) || showFrom(currentSlot, true) || showBySlot(currentSlot); warm(firstTrackUrl(nx)); }
             }
         }, 100);
         function onPlayError() {
@@ -445,12 +481,10 @@
                 return true;
             }
             const into = elapsed - sd;
-            if (show.durationSec && into > show.durationSec + 2) return false; // that live show already ended
-            playShow(show);
-            if (into > 1) {
-                const go = () => { try { audioEl.currentTime = into; } catch (e) {} };
-                audioEl.addEventListener('loadedmetadata', go, { once: true });
-            }
+            if (into > showSec() + 2) return false; // that live show already ended
+            const pos = EnvoxTimeline.at(show, live, into);
+            if (!pos) return false;
+            playShow(show, pos);
             return true;
         }
         function liveNow() { tuneIn(); }

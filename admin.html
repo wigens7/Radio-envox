@@ -130,6 +130,7 @@
 
 <div id="toast" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-900 border border-blue-700/50 text-sm shadow-xl"></div>
 
+<script src="/timeline.js"></script>
 <script src="/djplayer.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -241,11 +242,17 @@ function card(s) {
                 <input id="host-${i}" type="text" maxlength="100" placeholder="Animatè" value="${esc(s.host)}" class="w-full bg-slate-950 border border-blue-900/60 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-yellow-400 placeholder-slate-500">
             </div>
         </div>
-        <label class="text-xs text-slate-400">Audio (maks 60 MB) ${s.audioName ? `<span class="text-slate-300">- ${esc(s.audioName)}</span>` : ''}
-            <input id="audio-${i}" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" class="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-yellow-400 file:px-3 file:py-1.5 file:font-semibold">
+        <p class="text-xs text-slate-400">${s.empty ? 'Mizik (chak 60 minit emisyon an chanje, mizik yo jwe o aza)' : 'Mizik: ' + s.tracks.length + ' (' + fmtDur(s.tracks.reduce((n, t) => n + (t.durationSec || 0), 0)) + '). Yo jwe o aza pandan 60 minit.'}</p>
+        ${s.empty ? '' : `<div class="flex flex-col gap-1 max-h-40 overflow-y-auto">${s.tracks.map(t => `
+            <div class="flex items-center gap-2 bg-slate-950/60 border border-blue-900/40 rounded-lg px-2 py-1">
+                <span class="flex-1 min-w-0 truncate text-xs text-slate-300" title="${esc(t.name)}">${esc(t.name || 'mizik')}</span>
+                <span class="text-[11px] text-slate-500 shrink-0">${fmtDur(t.durationSec)}</span>
+                <button data-deltrack="${i}:${esc(t.id)}" class="text-red-400 hover:text-red-300 text-xs shrink-0" title="Retire mizik sa a"><i class="fa-solid fa-xmark"></i></button>
+            </div>`).join('')}</div>`}
+        <label class="text-xs text-slate-400">${s.empty ? 'Mizik yo' : 'Ajoute plis mizik'} (plizyè fichye posib, maks 60 MB chak)
+            <input id="audio-${i}" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" class="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-yellow-400 file:px-3 file:py-1.5 file:font-semibold">
         </label>
-        <p id="dur-${i}" class="text-xs text-slate-400">${s.empty ? '' : 'Dire: ' + fmtDur(s.durationSec)}</p>
-        ${s.audio ? `<audio controls preload="none" src="${esc(s.audioUrl)}" class="w-full h-9"></audio>` : ''}
+        <p id="dur-${i}" class="text-xs text-slate-400"></p>
         <label class="text-xs text-slate-400">Cover (JPG, PNG, WEBP)
             <input id="cover-${i}" type="file" accept="image/jpeg,image/png,image/webp" class="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-900/60 file:text-yellow-400 file:px-3 file:py-1.5 file:font-semibold">
         </label>
@@ -259,25 +266,38 @@ function card(s) {
 }
 function bindCard(i) {
     const durEl = $('dur-' + i);
-    let durationSec = 0;
-    $('audio-' + i).addEventListener('change', async (e) => {
-        const f = e.target.files[0]; if (!f) return;
-        durationSec = await audioDuration(f);
-        durEl.textContent = 'Dire: ' + fmtDur(durationSec) + ' - ' + fmtSize(f.size) + (f.size > 60 * 1048576 ? ' (twò gwo, maks 60 MB)' : '');
+    $('audio-' + i).addEventListener('change', (e) => {
+        const fs = [...e.target.files];
+        durEl.textContent = fs.length ? fs.length + ' fichye: ' + fmtSize(fs.reduce((n, f) => n + f.size, 0)) : '';
     });
+    document.querySelectorAll(`#card-${i} [data-deltrack]`).forEach(b => b.addEventListener('click', async () => {
+        if (!confirm('Retire mizik sa a nan emisyon an ?')) return;
+        const [slot, id] = b.dataset.deltrack.split(':');
+        const r = await fetch('/api/admin/shows/' + slot + '/tracks/' + id, { method: 'DELETE' });
+        if (!r.ok) toast((await r.json().catch(() => ({}))).error || 'Pa ka retire mizik la.');
+        loadShows();
+    }));
     $('cover-' + i).addEventListener('change', (e) => {
         const f = e.target.files[0]; if (!f) return;
         $('cover-prev-' + i).innerHTML = `<img src="${URL.createObjectURL(f)}" class="w-full h-full object-cover">`;
     });
     $('save-' + i).addEventListener('click', async () => {
         const err = $('err-' + i); err.classList.add('hidden');
-        const a = $('audio-' + i).files[0], c = $('cover-' + i).files[0];
+        const audios = [...$('audio-' + i).files], c = $('cover-' + i).files[0];
         const btn = $('save-' + i); btn.disabled = true; btn.textContent = 'Ap voye...';
         $('prog-' + i).classList.remove('hidden');
         const bar = (p) => $('bar-' + i).style.width = Math.round(p * 100) + '%';
         try {
             const body = { title: $('title-' + i).value, host: $('host-' + i).value };
-            if (a) { body.audioKey = await uploadFile('audio', a, (p) => bar(p * (c ? 0.9 : 1))); body.audioName = a.name; body.durationSec = durationSec; }
+            if (audios.length) body.tracks = [];
+            for (let n = 0; n < audios.length; n++) {
+                const f = audios[n];
+                const dur = await audioDuration(f);
+                if (!(dur > 0)) throw new Error('Mwen pa ka li dire ' + f.name + '.');
+                const share = (c ? 0.9 : 1) / audios.length;
+                const audioKey = await uploadFile('audio', f, (p) => bar(n * share + p * share));
+                body.tracks.push({ audioKey, audioName: f.name, durationSec: dur });
+            }
             if (c) body.coverKey = await uploadFile('cover', c, (p) => bar(0.9 + p * 0.1));
             await jsonSend('PUT', '/api/admin/shows/' + i, body);
             toast('Emisyon ' + hourLabel(i) + ' sove.');
@@ -575,8 +595,9 @@ function monTune() {
     };
     if (sample && elapsed < sd) { mon.pendingSlot = show.slot; monShow('Sample', sample.name); return start(sample.audioUrl, elapsed); }
     const into = elapsed - sd;
-    if (show.durationSec && into > show.durationSec + 2) { monShow('Koute live la', 'Emisyon live la fini'); mon.el.pause(); return; }
-    mon.pendingSlot = null; monShow('LIVE', show.title); start(show.audioUrl, into);
+    const pos = EnvoxTimeline.at(show, live, into);
+    if (!pos || into > (mon.pl.showSec || EnvoxTimeline.SHOW_SEC) + 2) { monShow('Koute live la', 'Emisyon live la fini'); mon.el.pause(); return; }
+    mon.pendingSlot = null; mon.qIdx = pos.idx; monShow('LIVE', show.title + ' · ' + (pos.track.name || '')); start(pos.track.audioUrl, pos.off);
 }
 setInterval(() => { // fade out the last seconds of each track, like the public player
     const d = mon.el.duration;
@@ -586,8 +607,23 @@ setInterval(() => { // fade out the last seconds of each track, like the public 
 }, 100);
 mon.el.addEventListener('loadstart', () => { mon.el.volume = mon.vol * mon.duck; });
 mon.el.addEventListener('ended', () => {
-    const show = mon.pendingSlot !== null && mon.pl.shows.find(s => s.slot === mon.pendingSlot);
-    if (show && mon.on) { mon.pendingSlot = null; monShow('LIVE', show.title); mon.el.src = show.audioUrl; mon.el.play().catch(() => {}); }
+    if (!mon.on) return;
+    const live = mon.pl.live;
+    const show = mon.pendingSlot !== null ? mon.pl.shows.find(s => s.slot === mon.pendingSlot) : (live && live.slot !== null && mon.pl.shows.find(s => s.slot === live.slot));
+    if (!show) return;
+    const lv = live && live.slot === show.slot ? live : null;
+    let pos;
+    if (mon.pendingSlot !== null) pos = EnvoxTimeline.at(show, lv, 0); // the sample ended: the show starts
+    else { // a track ended: the next one in the queue, unless the show's 60 minutes are over (the server then moves the live on)
+        const sample = mon.pl.samples.find(x => x.id === live.sampleId), sd = sample ? (sample.durationSec || 0) : 0;
+        const into = (Date.now() + mon.skew - live.at) / 1000 - sd;
+        if (into > (mon.pl.showSec || EnvoxTimeline.SHOW_SEC) - 1) return;
+        pos = EnvoxTimeline.at(show, lv, into);
+        if (!pos || pos.idx <= (mon.qIdx || 0)) pos = EnvoxTimeline.after(show, lv, mon.qIdx || 0);
+    }
+    if (!pos) return;
+    mon.pendingSlot = null; mon.qIdx = pos.idx;
+    monShow('LIVE', show.title + ' · ' + (pos.track.name || '')); mon.el.src = pos.track.audioUrl; mon.el.play().catch(() => {});
 });
 async function monRefresh() {
     try { const r = await fetch('/api/playlist'); if (!r.ok) return; mon.pl = await r.json(); mon.skew = (mon.pl.now || Date.now()) - Date.now(); } catch (e) { return; }
