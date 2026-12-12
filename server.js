@@ -36,10 +36,22 @@ const s3 = useR2
       endpoint: R2.endpoint,
       forcePathStyle: true,
       credentials: { accessKeyId: R2.key, secretAccessKey: R2.secret },
+      maxAttempts: 5,
     })
   : null;
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
+// R2 sometimes answers with a transient Cloudflare error: retry before giving up.
+const isMissing = (e) => e && (e.name === "NoSuchKey" || e.name === "NotFound" || (e.$metadata && e.$metadata.httpStatusCode === 404));
+async function retry(fn, tries = 4) {
+  for (let i = 1; ; i++) {
+    try { return await fn(); } catch (e) {
+      if (i >= tries || isMissing(e)) throw e;
+      await new Promise((r) => setTimeout(r, 400 * i));
+    }
+  }
+}
+
 const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
 if (!useR2) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
@@ -59,9 +71,10 @@ const storage = {
   async size(key) {
     try {
       if (!useR2) return fs.statSync(localPath(key)).size;
-      return (await s3.send(new HeadObjectCommand({ Bucket: R2.bucket, Key: key }))).ContentLength;
-    } catch {
-      return null;
+      return (await retry(() => s3.send(new HeadObjectCommand({ Bucket: R2.bucket, Key: key })))).ContentLength;
+    } catch (e) {
+      if (!useR2 || isMissing(e)) return null;
+      throw e; // a storage outage is not "file missing"
     }
   },
   async remove(key) {
@@ -81,12 +94,15 @@ async function loadDb() {
   let raw = null;
   try {
     if (useR2) {
-      const r = await s3.send(new GetObjectCommand({ Bucket: R2.bucket, Key: "db.json" }));
+      const r = await retry(() => s3.send(new GetObjectCommand({ Bucket: R2.bucket, Key: "db.json" })));
       raw = await r.Body.transformToString();
     } else {
       raw = fs.readFileSync(path.join(DATA_DIR, "db.json"), "utf8");
     }
-  } catch {}
+  } catch (e) {
+    // only a missing db.json means "empty"; any other error must not be saved over the real data
+    if (useR2 && !isMissing(e)) throw e;
+  }
   try {
     dbCache = raw ? JSON.parse(raw) : { shows: {}, samples: [], live: null };
   } catch {
@@ -96,16 +112,18 @@ async function loadDb() {
 }
 function saveDb(db) {
   const body = JSON.stringify(db, null, 2);
-  writeChain = writeChain.then(async () => {
+  const run = async () => {
     if (useR2) {
-      await s3.send(new PutObjectCommand({ Bucket: R2.bucket, Key: "db.json", Body: body, ContentType: "application/json" }));
+      await retry(() => s3.send(new PutObjectCommand({ Bucket: R2.bucket, Key: "db.json", Body: body, ContentType: "application/json" })));
     } else {
       const f = path.join(DATA_DIR, "db.json");
       fs.writeFileSync(f + ".tmp", body);
       fs.renameSync(f + ".tmp", f);
     }
-  });
-  return writeChain;
+  };
+  const p = writeChain.then(run);
+  writeChain = p.catch(() => {}); // one failed save must not poison every later one
+  return p;
 }
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
@@ -461,7 +479,8 @@ app.get("/admin", (req, res) => res.sendFile(path.join(__dirname, "admin.html"))
 
 app.use((err, req, res, next) => {
   console.error(err);
-  res.status(err.status || 500).json({ error: err.message || "Erè sèvè." });
+  const storageDown = /cloudflare/i.test(err.message || "") || ["InternalError", "ServiceUnavailable", "SlowDown"].includes(err.name);
+  res.status(err.status || 500).json({ error: storageDown ? "Estokaj la (Cloudflare R2) pa reponn pou kounye a. Eseye ankò nan kèk segonn." : err.message || "Erè sèvè." });
 });
 
 const server = app.listen(PORT, "0.0.0.0", () => {

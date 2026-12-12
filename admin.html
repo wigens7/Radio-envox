@@ -196,11 +196,12 @@ async function uploadFile(kind, file, onProgress) {
         type = AUDIO_EXT[ext];
     }
     const { key, uploadUrl } = await jsonSend('POST', '/api/admin/upload-url', { kind, contentType: type, size: file.size });
-    try {
-        await send('PUT', uploadUrl, file, onProgress, { 'Content-Type': type });
-    } catch (e) {
-        throw new Error('Voye fichye a echwe. Verifye règ CORS bucket la. (' + e.message + ')');
+    let lastErr;
+    for (let i = 0; i < 3; i++) { // storage can fail for a moment: try again
+        try { await send('PUT', uploadUrl, file, onProgress, { 'Content-Type': type }); lastErr = null; break; }
+        catch (e) { lastErr = e; await new Promise(r => setTimeout(r, 800 * (i + 1))); }
     }
+    if (lastErr) throw new Error('Voye fichye a echwe. Eseye ankò, oswa verifye règ CORS bucket la. (' + lastErr.message + ')');
     return key;
 }
 function audioDuration(file) {
